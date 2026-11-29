@@ -21,8 +21,8 @@ export default function handler(req, res) {
     playStoreUrl: "",
     msStoreUrl: "https://apps.microsoft.com/detail/9P4BK16LBGLS",
     msStoreDirectUrl: "https://get.microsoft.com/installer/download/9P4BK16LBGLS",
-    releaseNotes: "• Resilient Pro Licensing: Automatic lowercase UUID normalization and instant local Wi-Fi auto-unlock\n• Native Microsoft Store Review: Instant review dialog trigger on PC with 3s debounce\n• Multi-PC Dedup: Clean recent computers list with intelligent generic name filtering\n• Asynchronous Licensing & Fast Media: Zero-blocking activation and full HTTP 206 byte-range streaming",
+    releaseNotes: "• High-Refresh Screen Mirroring: Optimized display pipeline with V-SYNC frame pacing and adaptive flow control\n• Responsive Touch Scrolling: Accelerated kinetic momentum and calibrated scroll sensitivity\n• Reliable File Transfers: Upgraded local network socket handling with intelligent auto-retry\n• Resilient Pro Licensing: Automatic lowercase UUID normalization and instant local Wi-Fi auto-unlock\n• Clean Multi-PC Switcher: Intelligent device deduplication for dynamic IP networks",
     minVersionCode: 1,
-    publishedAt: "2026-11-01"
+    publishedAt: "2026-11-07"
   });
 }

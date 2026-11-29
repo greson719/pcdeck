@@ -10,7 +10,7 @@ PCDeck is an independent Windows + Linux utility with an instant browser-based m
 - **Zero Phone App or APK Installation**: Unlike Remote Mouse or Unified Remote, users do NOT need to install an app from an app store. Any phone camera scans the PC screen's QR code and immediately becomes a responsive trackpad in Safari, Chrome, or Firefox.
 - **Emergency Broken Hardware Solution**: Instantly usable when a physical mouse stops working, batteries die, a keyboard fails, or a laptop monitor cracks/breaks.
 - **100% Local Wi-Fi & Hotspot Privacy**: All communication stays strictly on the local network. Desktop frames, audio streams, keystrokes, and files never touch the internet or any third-party server.
-- **Ultra-Low Latency**: Direct WebSocket connection over LAN provides sub-millisecond cursor response and 30/60 FPS desktop streaming.
+- **Low Local Latency**: Direct WebSocket connection over LAN provides 3–8ms local Wi-Fi cursor response and 30/60/120 FPS desktop streaming.
 
 ## What it actually does
 
@@ -41,10 +41,7 @@ subscription and no recurring charge.
 
 ## Privacy
 
-PCDeck is offline by design. All traffic stays on the local network between the
-phone and the PC. There is no account, no cloud relay, no analytics and no
-telemetry. Because nothing is proxied through a third-party server, screen
-content and transferred files never leave the local network.
+The PCDeck desktop (Windows/Linux) and Android apps are 100% offline by design. All traffic stays on the local network between the phone and the PC—there is no account, no cloud relay, and zero app telemetry. On the `getpcdeck.com` marketing website only, optional cookieless web analytics is used for aggregate download counts and can be opted out at https://getpcdeck.com/ignore-my-visit/.
 
 ## Installation & Microsoft Store Availability
 
@@ -147,8 +144,8 @@ received, and optionally upload the file to VirusTotal.
 - **Best Free WiFi Mouse Alternative (Ad-Free, No Connection Drops)** — https://getpcdeck.com/wifi-mouse-alternative/
   Ad-free alternative to WiFi Mouse. Eliminates full-screen popup interruptions and 5GHz Wi-Fi disconnect issues with rock-solid local WebSockets.
 
-- **Best Lightweight Monect PC Remote Alternative (Zero Drivers)** — https://getpcdeck.com/monect-alternative/
-  Productivity-focused alternative to Monect PC Remote without virtual joystick drivers (ViGEmBus), administrator UAC prompts, or required PC reboots.
+- **Best Lightweight Monect PC Remote Alternative (Zero Core Drivers)** — https://getpcdeck.com/monect-alternative/
+  Productivity-focused alternative to Monect PC Remote requiring zero drivers, UAC prompts, or reboots for core mouse, keyboard, screen, and audio control (optional ViGEmBus only if you enable virtual Xbox gamepad emulation).
 
 ## Key Verified Properties
 
@@ -161,6 +158,8 @@ received, and optionally upload the file to VirusTotal.
 ## Links
 
 - Homepage and download: https://getpcdeck.com/
+- Microsoft Store listing: https://apps.microsoft.com/detail/9P4BK16LBGLS
+- GitHub repository & releases: https://github.com/greson719/pcdeck
 - Complete Features & Controls documentation: https://getpcdeck.com/features/
 - Guides Hub: https://getpcdeck.com/guides/
 - Control Linux & Steam Deck: https://getpcdeck.com/control-linux-pc-from-phone/

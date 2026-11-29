@@ -68,7 +68,17 @@
       "@id": "https://getpcdeck.com/#organization",
       "name": "PCDeck",
       "url": "https://getpcdeck.com/",
-      "logo": "https://getpcdeck.com/icon-512.png"
+      "logo": "https://getpcdeck.com/icon-512.png",
+      "sameAs": [
+        "https://apps.microsoft.com/detail/9P4BK16LBGLS",
+        "https://github.com/greson719/pcdeck",
+        "https://www.saashub.com/getpcdeck",
+        "https://www.youtube.com/@getpcdeck",
+        "https://www.instagram.com/getpcdeck/",
+        "https://dev.to/greson_parichha_de21491a1",
+        "https://pcdeck.hashnode.dev/",
+        "https://www.uneed.best/tool/pcdeck"
+      ]
     },
     {
       "@type": "SoftwareApplication",
@@ -1854,12 +1864,12 @@ footer{padding:44px 0 56px}
       <div class="cases">
         <div class="case">
           <h3>How to Use PC Without a Mouse</h3>
-          <p>Whether you are across the room or temporarily without a spare mouse, use your phone as an instant wireless pointer in 3 quick steps:</p>
-          <ol style="margin: 10px 0 0 18px; padding: 0; font-size: 14.5px; color: var(--graphite); line-height: 1.6;">
-            <li><strong>Launch PCDeck on PC:</strong> Open the standalone Windows executable (or Microsoft Store app). It immediately displays your pairing QR code.</li>
-            <li><strong>Scan with Phone:</strong> Point your iPhone or Android camera at the QR code on your PC screen over local Wi-Fi.</li>
-            <li><strong>Control Cursor:</strong> Tap the link to open the zero-install web remote in your browser and move the cursor right away.</li>
-          </ol>
+          <p>Navigate Windows immediately using your keyboard to launch PCDeck or recover open work without touching a physical mouse:</p>
+          <ul style="margin: 10px 0 0 18px; padding: 0; font-size: 14.5px; color: var(--graphite); line-height: 1.6;">
+            <li><strong>Move Focus &amp; Open Menus:</strong> Press <kbd>Tab</kbd> / Arrow keys, <kbd>Enter</kbd> to activate, and <kbd>Shift</kbd>+<kbd>F10</kbd> to right-click.</li>
+            <li><strong>Switch &amp; Open Apps:</strong> Press <kbd>Win</kbd> then type an app name, or <kbd>Alt</kbd>+<kbd>Tab</kbd> to switch windows.</li>
+            <li><strong>Turn Phone into Trackpad:</strong> Press <kbd>M</kbd> on this page for the 30-second keyboard setup walkthrough, then scan the QR code.</li>
+          </ul>
           <p class="case-more">Full guide: <a href="/use-pc-without-mouse/">Complete guide to using a PC without a mouse &rarr;</a></p>
         </div>
 
@@ -2016,7 +2026,7 @@ footer{padding:44px 0 56px}
         </div>
         <div class="step">
           <h3>3. Instant Wireless Trackpad &amp; Remote Control</h3>
-          <p>Tap the link in your browser. Mobile Safari or Chrome immediately opens the zero-install remote controller. Use your phone as a multi-touch trackpad, mouse, and keyboard with zero lag.</p>
+          <p>Tap the link in your browser. Mobile Safari or Chrome immediately opens the zero-install remote controller. Use your phone as a multi-touch trackpad, mouse, and keyboard with low local Wi-Fi latency (3–8ms).</p>
         </div>
       </div>
     </div>
@@ -2462,7 +2472,7 @@ footer{padding:44px 0 56px}
 
 <footer>
   <div class="shell foot">
-    <p>© 2026 PCDeck · Runs offline. No account, no telemetry. · <a href="#community" style="color:var(--signal);font-weight:600;">Suggestions &amp; Complaints</a> · <a href="/privacy_policy.html" style="color:var(--muted);font-size:12px;text-decoration:underline;">Privacy &amp; Analytics Opt-Out</a></p>
+    <p>© 2026 PCDeck · Desktop &amp; mobile apps run 100% offline with zero telemetry. · <a href="#community" style="color:var(--signal);font-weight:600;">Suggestions &amp; Complaints</a> · <a href="/privacy_policy.html" style="color:var(--muted);font-size:12px;text-decoration:underline;">Privacy &amp; Website Analytics Opt-Out</a></p>
     <p class="foot-guides">
       <a href="/features/">Features &amp; Controls</a> · 
       <a href="/pricing/">Pricing ($3.99 Pro)</a> · 
@@ -2882,8 +2892,8 @@ footer{padding:44px 0 56px}
       var cardLinuxTitle = document.querySelector('#card-linux h3');
       if (cardLinuxTitle) cardLinuxTitle.textContent = 'PCDeck for Linux (' + ver + ')';
 
-      var btnExe = document.getElementById('dl-exe');
-      if (btnExe) btnExe.textContent = 'Download for Windows (' + ver + ' · ' + exeSize + ')';
+      var btnExeSpan = document.querySelector('#dl-exe span');
+      if (btnExeSpan) btnExeSpan.textContent = 'Download Portable PCDeck.exe (' + exeSize + ')';
       var btnApk = document.querySelector('#dl-apk span');
       if (btnApk) btnApk.textContent = 'Download APK (Optional · ' + apkSize + ')';
     })

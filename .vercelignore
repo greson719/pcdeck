@@ -35,6 +35,7 @@ dist/
 build_android/
 msstore_assets/
 playstore_assets/
+marketing/
 scrcpy_bin/
 tools/*.py
 tools/*.ps1

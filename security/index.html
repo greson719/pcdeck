@@ -46,7 +46,7 @@
       "url": "https://getpcdeck.com/security/",
       "inLanguage": "en",
       "datePublished": "2026-08-27",
-      "dateModified": "2026-08-27",
+      "dateModified": "2026-11-28",
       "author": {
         "@type": "Organization",
         "name": "PCDeck",
@@ -179,7 +179,7 @@
   <div class="shell lede-block">
     <h1>Security & Privacy Architecture</h1>
     <p class="sub">How PCDeck communicates strictly over your local Wi-Fi network, why it requires zero internet access or accounts, and how to verify binary integrity independently.</p>
-    <p class="updated tag">Updated 27 August 2026 · Technical documentation · Zero cloud relay</p>
+    <p class="updated tag">Updated November 2026 · Technical documentation · Zero cloud relay</p>
   </div>
 
   <div class="shell guide">
@@ -196,8 +196,9 @@
     <p>Many remote utilities bundle analytics SDKs, session loggers, or mandatory cloud logins. PCDeck enforces strict data minimization:</p>
     <ul>
       <li><strong>No User Accounts:</strong> No email, password, or profile registration is ever required.</li>
-      <li><strong>No Telemetry SDKs:</strong> Zero tracking beacons, crash uploaders, or usage profiling in either the Android APK or Windows executable.</li>
+      <li><strong>No Telemetry SDKs:</strong> Zero tracking beacons, crash uploaders, or usage profiling in either the Android APK, Linux server, or Windows executable.</li>
       <li><strong>Zero Outbound Pings:</strong> The app never reports device fingerprints or activity logs to any remote endpoint.</li>
+      <li><strong>App vs. Website Boundary:</strong> While the PCDeck desktop and mobile apps contain zero telemetry, <code>getpcdeck.com</code> runs optional, cookieless Vercel Web Analytics for aggregate page views and download counts, which you can disable in one click via <a href="/ignore-my-visit/">Analytics Opt-Out</a>.</li>
     </ul>
 
     <h2>3. Understanding Windows SmartScreen & Defender Warnings</h2>
@@ -213,7 +214,15 @@
     <p>Rather than blindly bypassing warnings, we encourage verifying the software's binary hash independently before running it.</p>
 
     <h2>4. Independent Binary Verification (SHA-256)</h2>
-    <p>You can verify that the binary you received is authentic and unmodified by checking its SHA-256 cryptographic hash against our official release.</p>
+    <p>You can verify that the binary you received is authentic and unmodified by checking its SHA-256 cryptographic hash against the official checksums published below, on <a href="/download/#checksums">the downloads page</a>, and on the <a href="https://github.com/greson719/pcdeck/releases" target="_blank" rel="noopener">official PCDeck GitHub repository</a>.</p>
+
+    <div style="font-family: var(--mono); font-size: 11.5px; color: var(--graphite); background: var(--paper); border: 1px solid var(--grid); border-radius: 6px; padding: 12px; line-height: 1.6; overflow-x: auto; margin: 16px 0;">
+      <!-- CHECKSUMS:BEGIN -->
+        <div><b>PCDeck.apk</b> (1,014,612 BYTES): <span style="color: var(--ink);">a2f7793d1c8c2f2c8413a21f8835f1ecad8dd6103760d5989b73341e4defe4dc</span></div>
+        <div><b>PCDeck.aab</b> (1,004,118 BYTES): <span style="color: var(--ink);">d02edcaa263ea88340bbc1c1416d7001128fa6a3b6f52cb5d4c83f3685a82de5</span></div>
+        <div><b>PCDeck.exe</b> (38,756,175 BYTES): <span style="color: var(--ink);">113dcfc6dc3963fd367377249e3a72ade4253113107ae6a3820e70cc66a76093</span></div>
+        <!-- CHECKSUMS:END -->
+    </div>
 
     <h3>Verifying in Windows PowerShell:</h3>
     <table class="keys">
@@ -221,8 +230,8 @@
       <thead><tr><th scope="col">Command</th><th scope="col">Purpose</th></tr></thead>
       <tbody>
         <tr>
-          <th scope="row"><span class="nb">Get-FileHash PCDeck.exe</span></th>
-          <td>Computes the SHA-256 hash of your downloaded file. Compare the output hash with the published release hash on our GitHub repository.</td>
+          <th scope="row"><span class="nb">Get-FileHash PCDeck.exe -Algorithm SHA256</span></th>
+          <td>Computes the SHA-256 hash of your downloaded file. Compare the output hash character for character with the published v2.8.0 hashes above or on <a href="https://github.com/greson719/pcdeck/releases" target="_blank" rel="noopener">GitHub Releases</a>.</td>
         </tr>
       </tbody>
     </table>
@@ -251,30 +260,6 @@
 <footer>
   <div class="shell foot">
     <p>© 2026 PCDeck · Runs offline. No account, no telemetry.</p>
-    <p class="foot-guides">
-      Guides: <a href="/guides/">All Guides Hub</a> · 
-      <a href="/pricing/">Pricing ($3.99 Pro)</a> · 
-      <a href="/download/">Download</a> · 
-      <a href="/remote-mouse-alternative/">Remote Mouse Alternative</a> · 
-      <a href="/unified-remote-alternative/">Unified Remote Alternative</a> · 
-      <a href="/wifi-mouse-alternative/">WiFi Mouse Alternative</a> · 
-      <a href="/monect-alternative/">Monect Alternative</a> · 
-      <a href="/browser-pc-remote/">Zero-Install Web Remote</a> · 
-      <a href="/use-phone-as-mouse/">Phone as mouse</a> · 
-      <a href="/use-phone-as-keyboard/">Phone as keyboard</a> · 
-      <a href="/use-phone-as-second-monitor/">Phone as PC screen</a> · 
-      <a href="/control-windows-from-android/">Windows Remote</a> · 
-      <a href="/control-linux-pc-from-phone/">Linux &amp; Steam Deck</a> · 
-      <a href="/linux-install/">Linux Terminal Install</a> · 
-      <a href="/use-pc-without-mouse/">Without a mouse</a> · 
-      <a href="/use-pc-without-keyboard/">Without a keyboard</a> · 
-      <a href="/use-pc-without-monitor/">Without a monitor</a> · 
-      <a href="/use-pc-without-internet/">Without internet</a> · 
-      <a href="/stream-pc-audio-to-phone/">Stream audio</a> · 
-      <a href="/transfer-files-pc-to-android/">Cable-free transfers</a> · 
-      <a href="/security/">Security Architecture</a> · 
-      <a href="/privacy_policy.html">Privacy Policy</a>
-    </p>
     <p class="foot-guides">
       Guides: <a href="/guides/">All Guides Hub</a> · 
       <a href="/pricing/">Pricing ($3.99 Pro)</a> · 

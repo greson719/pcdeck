@@ -330,7 +330,7 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
 - **Microsoft Partner Center (DA 99)**: Official Store listing submission updated with `Website: https://getpcdeck.com` and `Privacy Policy: https://getpcdeck.com/privacy_policy.html`.
 - **GitHub Repository (DA 96)**: `homepageUrl` set to `https://getpcdeck.com`.
 - **SaaSHub (DA 75)**:
-  - Product listing live and verified: `https://www.saashub.com/pcdeck` (HTTP 200 OK).
+  - Product listing live and verified: `https://www.saashub.com/getpcdeck` (HTTP 200 OK; `/pcdeck` returns 404).
   - Backlink to `https://getpcdeck.com` active on page.
   - Categories: `Remote Desktop`, `Utilities`, `OS & Utilities`, `Remote PC Access`, `Remote Control`, `Multi Monitor`, `Productivity`, `Office & Productivity`.
   - Competitor associations: Remote Mouse, Unified Remote, Monect, KDE Connect, AudioRelay, DroidCam, Spacedesk, AnyDesk, Microsoft Remote Desktop, Splashtop, LogMeIn, Macro Deck, TouchPortal, Deckboard, MATRIC.
@@ -379,6 +379,50 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
   - `PCDeck.apk`: `986.8 KB` (SHA256: `C8C55F246CCC4C7B052D73BD6E8341D76F7C38EE983DAD4F26772739D2233D00`)
   - `PCDeck.aab`: `980.6 KB` (SHA256: `D02EDCAA263EA88340BBC1C1416D7001128FA6A3B6F52CB5D4C83F3685A82DE5`)
   - `dist/PCDeck_Store_Upload.msix`: `39.45 MB` (SHA256: `A72B6D6F1A62A56F010D19C6E8C63349AA7C6924D8968F43CA8A95B26C27AD84`)
+
+---
+
+## 21. Cross-Session Analytics Integrations & Ground-Truth Snapshot (November 29, 2026)
+
+### A. Persistent Agent Access Setup (All Sessions)
+- **Vercel MCP (`vercel-plugin_vercel`)**: Authenticated to team `greson719s-projects` (`team_rqb1BPywBfH8hYAfhjDPH1B4`), project `pcdeck` (`prj_FCIpHo3pPW4vezGlRerZUBExNiIK`). Always pass `teamId: "team_rqb1BPywBfH8hYAfhjDPH1B4"` when calling `aggregate_pageviews`, `count_pageviews`, `list_deployments`, or `list_project_domains`.
+- **Bing Webmaster Tools API**: Read-only API key stored in gitignored `.env` (`BING_WEBMASTER_API_KEY`). Query `https://ssl.bing.com/webmaster/api.svc/json/*` (`GetUserSites`, `GetRankAndTrafficStats`, `GetCrawlStats`, `GetFeeds`) for `https://getpcdeck.com/` without browser CAPTCHAs. Keep `.github/workflows/indexnow.yml` strictly scoped to changed sitemap URLs only.
+- **GitHub CLI (`gh`)**: Authenticated via Windows keyring (`greson719`); repo `homepageUrl` is `https://getpcdeck.com`.
+- **Microsoft Partner Center & Google Search Console**: Authenticated in the Antigravity built-in browser profile (`partner.microsoft.com` Store ID `9P4BK16LBGLS`, `search.google.com/search-console` property `https://getpcdeck.com/`). Browser sessions persist across restarts until Microsoft/Google auth cookies or MFA expire.
+
+### B. Microsoft Partner Center Telemetry (Oct 30 – Nov 27, 2026 | Last 1 Month)
+- **Volume & Conversion**: `672` Store page views, `252` acquisitions/installs, `37.50%` conversion rate, `99.60%` install success rate (`1` failure on Nov 17; `11` user aborts).
+- **Top Markets**: India (`38`, `15.08%`), United States (`33`, `13.1%`), Brazil (`13`, `5.16%`), United Kingdom (`11`, `4.37%`), Germany (`10`, `3.97%`), France (`10`, `3.97%`), Poland (`8`, `3.17%`).
+- **Store Campaign Attribution**: `site_hero` (`15` installs), `site_guides` (`5` installs), `site_download` (`2` installs).
+- **Store Properties (Submission 11, Nov 7)**: Website `https://getpcdeck.com` and Privacy Policy `https://getpcdeck.com/privacy_policy.html` verified active.
+
+### C. Google Search Console Telemetry (`https://getpcdeck.com/` | 3 Months through Nov 27, 2026)
+- **Search Performance**: `192` clicks, `3,190` (`3.19K`) impressions, `6%` avg CTR, `11.2` avg position (`0` manual actions, `0` security issues).
+- **Top Queries**: `pcdeck` (`67` clicks, `164` impr), `pc deck` (`1` click, `23` impr), `remote mouse web` (`1` click, `5` impr).
+- **Top Pages**: `/` (`96` clicks, `390` impr), `/browser-pc-remote/` (`25` clicks, `241` impr), `/use-phone-as-mouse/` (`13` clicks, `332` impr), `/control-linux-pc-from-phone/` (`8` clicks, `407` impr), `/use-phone-as-keyboard/` (`8` clicks, `182` impr).
+- **Indexing (`11/23/26`)**: `32` indexed, `18` not indexed (`15` Discovered - currently not indexed: `/connect-pc-to-pc-wifi/`, `/connect/`, `/download/windows/`, `/use-iphone-as-webcam-windows/` + `de/es/fr/pt`, `/use-pc-without-mouse/` `de/fr/pt/hi`, `/use-pc-without-internet/`, `/use-pc-without-keyboard/`, `/privacy_policy.html`; `2` Crawled - currently not indexed: `/de/pricing/`, `/es/pricing/`; `1` Blocked by robots.txt: `/run_linux.sh`). Sitemap `/sitemap.xml`: `Success`, `49` discovered URLs (last read `Nov 27, 2026`).
+- **External Links**: `59` total (`microsoft.com`: `49`, `sitewiki.org`: `7`, `saashub.com`: `2`, `reddit.com`: `1`), `211` internal links.
+
+### D. Bing Webmaster Tools & Vercel Analytics Recovery Snapshot (Nov 27 – Nov 29, 2026)
+- **Bing Recovery**: After dropping to `0` impressions during Nov 12–26, resubmitting `/sitemap.xml` (`49` URLs, `Success`), requesting indexing on canonical URLs, and filing support ticket `REQ00439818` on Nov 27 restored live indexing (`site:getpcdeck.com`: `27` results; branded search `#1` with `"Some results have been removed"` cleared; Nov 27 search impressions: `11` across `7` keywords at avg position `7.27`; Nov 27–28 crawl: `22` and `20` pages with `0` errors).
+- **Remaining Bing Items**: `Warning: 1` (`run_linux.sh` indexed while blocked by `robots.txt`), `5` excluded non-trailing-slash URLs under guidelines review, and the domain-level backlink recommendation (`"Your site lacks inbound links from high-quality domains"`).
+- **Backlink Submission Constraint (Nov 29, 2026)**: Android app is NOT yet published on Google Play Store (direct APK only). Hold any directory or listing that requires a Google Play Store link AND **hold Product Hunt (`producthunt.com`, account `@greson_parichha` signed in) until Google Play Store is published**; prioritize Web, Windows, Microsoft Store, Linux, and GitHub-compatible directories.
+- **Directory & Backlink Pipeline Status (Nov 29, 2026)**:
+  - **GitHub (`greson719/pcdeck`)**: `12` repository topics added; Winget PR `microsoft/winget-pkgs#479089` (`2.7.8.0`) passed all 10 validation checks + CLA (awaiting moderator merge).
+  - **SaaSHub**: Live at `https://www.saashub.com/getpcdeck` (`Officially verified`, links to `https://getpcdeck.com/`).
+  - **AlternativeTo**: Pending listing (`https://alternativeto.net/software/pcdeck/about/`) and profile bio updated from `pcdeck.vercel.app` to `https://getpcdeck.com/` + `Freemium` (still in free Normal queue).
+  - **SourceForge**: Skipped (`PCDeck` is Proprietary Freemium; SourceForge requires an OSI open-source license).
+  - **SnapFiles**: Submitted via `Suggest Software` (`https://www.snapfiles.com/feedback/send_feedback.php`).
+  - **Softonic Publishing Center**: Created `PCDeck` org (`https://getpcdeck.com/`), uploaded `icon-1024.png`, 5x `1920x1080` screenshots, and `PCDeck.exe` (`2.8.0`); submitted and confirmed **`UNDER REVIEW`**.
+  - **Uptodown Developers Console**: Created `PCDeck` Windows draft (`1000981323`, `https://getpcdeck.com/`, `Freemium`, `icon-512.png`, 5x `1920x1080` screenshots, `PCDeck.exe` `2.8.0`); submitted and confirmed **`PENDING REVISION`**.
+  - **FileHorse**: Submitted Windows program listing via `/contact/` (`Email sent. Thank you for contacting us!`).
+  - **DEV Community (`dev.to`)**: Profile Website URL set to `https://getpcdeck.com/` and published live engineering article (`https://dev.to/greson_parichha_de21491a1/how-i-built-a-zero-app-local-wi-fi-pc-trackpad-120-fps-screen-mirror-in-python-27p1`).
+  - **Hashnode (`@getpcdeck` / `pcdeck.hashnode.dev`)**: Profile Website URL set to `https://getpcdeck.com/` and published live engineering article (`https://pcdeck.hashnode.dev/engineering-a-low-latency-local-wi-fi-pc-trackpad-screen-mirror-over-websockets`).
+  - **YouTube (`@getpcdeck`)**: Channel branded (`PCDeck`, logo, banner, bio, `https://getpcdeck.com/` link) and Episode 01 Short live (`https://youtube.com/shorts/mkR2HLMN6AU`); Episode 02 held for dual-device real screen recording.
+  - **Instagram (`@getpcdeck`)**: Business (`Software`) account created at `https://www.instagram.com/getpcdeck/` (`PCDeck | Phone to PC Mouse & Files`), avatar (`pcdeck_channel_logo_1024.png`) + Bio set (`https://getpcdeck.com/` bio link to be added via Instagram mobile app -> Edit profile -> Links); `build_ig_reel01.py` updated (`top:1570px` safe captions), `pcdeck_ig_reel01.mp4` rebuilt, and **Reel 01 published live** (`https://www.instagram.com/getpcdeck/reel/DgU5hvoxoVl/`).
+  - **Uneed (`uneed.best`)**: Free waiting-line submission (`82641`) scheduled for `July 30, 2027`; public launch page live at `https://www.uneed.best/tool/pcdeck` (Freemium, links `https://getpcdeck.com/`).
+  - **MajorGeeks**: Email-only submission (`mgnews@majorgeeks.com`).
+- **Vercel Analytics (`Nov 20 – Nov 29`)**: `19–49` daily visitors (`279` visitors across Nov 20–28, `7` partial Nov 29). Nov 27–29 referrers confirm Bing recovery: `google.com` (`22` visitors / `23` views), `bing.com` (`5` / `11`), `gemini.google.com` (`2` / `2`), `duckduckgo.com` (`1`), `ecosia.org` (`1`).
 
 
 

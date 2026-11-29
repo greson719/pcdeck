@@ -95,7 +95,9 @@ def main() -> int:
     changed_root = update_file(os.path.join(ROOT, "index.html"), rows)
     changed_dl_site = update_file(os.path.join(SITE, "download", "index.html"), dl_rows)
     changed_dl_root = update_file(os.path.join(ROOT, "download", "index.html"), dl_rows)
-    if not any([changed_site, changed_root, changed_dl_site, changed_dl_root]):
+    changed_sec_site = update_file(os.path.join(SITE, "security", "index.html"), dl_rows)
+    changed_sec_root = update_file(os.path.join(ROOT, "security", "index.html"), dl_rows)
+    if not any([changed_site, changed_root, changed_dl_site, changed_dl_root, changed_sec_site, changed_sec_root]):
         print("\nNo change — checksums already current.")
     return 0
 
