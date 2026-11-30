@@ -43,3 +43,12 @@ A code/release task is NOT complete until all 4 commands return Exit Code 0:
 
 ## 7. Microsoft Store Localization Rule (`9P4BK16LBGLS`)
 - On the next Microsoft Partner Center submission (**Submission 13+**), **automatically add French (`fr-FR`)** alongside **English (`en-US`)** and **German (`de-DE`)** using the `v2.8.0`-aligned copy in `WEBSITE_CONTEXT.md` (Section 22), and keep `fr-FR` updated on all subsequent MSIX releases. Never claim `"zero lag"` or `"zero driver installation"` in any Store language.
+
+## 8. Cross-Account Persistent Handoff & Channel Launch Rules (`WEBSITE_CONTEXT.md` Sec 23)
+- **Full Session State:** Read `WEBSITE_CONTEXT.md` Sections 22–23 and `marketing/youtube_channel/upload_schedule.md` at session start if resuming marketing, Store, GSC, or release tasks across any Antigravity account.
+- **Scheduled Dec 1, 2026 Launches (Already Queued Live in Studio / Business Suite):**
+  - YouTube Short Ep 02 (`KLg0P5Q4cNU`, `https://youtube.com/shorts/KLg0P5Q4cNU`): **Dec 1, 2026 at 8:00 PM IST** -> post & **Pin** `https://getpcdeck.com/` comment as soon as it goes Public.
+  - Instagram Reel 02 (`@getpcdeck` in Meta Business Suite `business.facebook.com`): **Dec 1, 2026 at 8:30 PM IST** -> share to Instagram Stories at `8:35 PM` with `https://getpcdeck.com/` Link Sticker.
+  - Ready unscheduled next asset: `marketing/youtube_channel/videos/pcdeck_live_demo_16x9.mp4` + `pcdeck_live_demo_thumb_1280x720.png` (for **Wed Dec 2, 2026 — 8:00 PM IST**).
+- **Video & Platform CTA Invariants:** Use sample-accurate VFR-to-CFR seeking (`t_mob = t_pc + 17.33s` for `recordings/`), light-mode hardware frames, zero phone zoom, snappy `0.22s` PC punch-ins only, clean `PCDeck` Kokoro TTS (no `"Windows P C"` pause), and keep YouTube (`"check the pinned comment"`) vs. Instagram (`"tap the link in bio"`) CTAs strictly separate.
+

@@ -481,6 +481,38 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
     - Activation Pro locale instantanée et sélecteur multi-PC simplifié
     ```
 
+---
+
+## 23. November 30, 2026 (Night) Session State: GSC Queue Done, Dec 1 Video Drops Scheduled & Cross-Account Handoff
+
+### A. Completed Marketing, Tooling & Indexing Work (`Nov 30, 2026`)
+- **Google Search Console (`getpcdeck.com`):** All 9 priority indexing URLs queued successfully across the session once rolling quota reset (`/` + `/wifi-mouse-alternative/` + `/features/` + `/security/` + `/download/android/` + `/use-phone-as-mouse/` + `/monect-alternative/` + `/remote-mouse-alternative/` + `/unified-remote-alternative/`).
+- **AlternativeTo (`alternativeto.net`):** Listing submission/update remains in platform waiting/moderation period; re-check later before adding backlinks or Play Store links.
+- **Local Recording Stack:** OBS Studio `33.0.3` installed on Windows 11 for future screen captures; raw recordings stored in `recordings/` (`2026-11-30 20-01-44.mp4` 1280x720 60fps PC + `Recording_20261130_200106.mp4` 1080x2400 VFR mobile).
+- **Custom Studio Hardware Assets & Video Pipeline (`marketing/youtube_channel/scripts/build_real_demo.py`):**
+  - Generated light-mode studio hardware bodies (`pc_monitor_body` + `phone_body`) composited over Ep 01's warm daylight desk backdrop with `-f rawvideo` streaming and stderr logged to files (avoiding `stderr=PIPE` deadlocks).
+  - **VFR Mobile-to-PC Latency Sync:** Mobile captures (`Recording_20261130_200106.mp4`) are VFR (~14.13 fps). Always pass sample-accurate `pre = max(0, t0 - 5.0)` `-ss pre -i src -ss (t0 - pre)` with `-vf fps=60`; measured exact sync offset `t_mob = t_pc + 17.33s`.
+  - **Short Pacing & Zoom Rules (User-Confirmed):** Keep Shorts tight (~`13.5–15s`), zero zoom on mobile screen (`1.0x`), use fast snappy `0.22s` PC punch-in zooms only on key UI interactions (never slow drifts), rotate phone silently (`0.42s`) once live screen mirroring starts (do NOT say "rotate your phone"), and end with clear search CTA (`"Search PCDeck and click the first link, or check the pinned comment."` on YouTube; `"Search PCDeck or tap the link in bio to try it free."` on Instagram — never say `"pinned comment"` on Instagram to avoid Meta originality suppression).
+  - **Kokoro TTS Pronunciation & Pacing Rules:** Spell `"get P C deck dot com"` if spoken cleanly, avoid spaced `"Windows P C"` (causes awkward pause — use `"Turn any phone into a Windows mouse and keyboard"` or `"Windows computer"`), and always avoid ambiguous `"live"` (`/lɪv/` vs `/laɪv/` — use `"real time"` in TTS). Always verify rendered frames + `.wav` audio via `read_file` before declaring a render done.
+
+### B. Scheduled Launches for Tuesday, December 1, 2026 (IST)
+1. **YouTube Short — Episode 02 (`@getpcdeck` Studio) — SCHEDULED:**
+   - **URL / ID:** `https://youtube.com/shorts/KLg0P5Q4cNU` (`KLg0P5Q4cNU`)
+   - **Scheduled Time:** **Tue Dec 1, 2026 at 8:00 PM IST (`20:00` GMT+0530)**
+   - **Asset & Cover:** `marketing/youtube_channel/shorts/ep02_real_dual_device/pcdeck_ep02_short.mp4` (`14.37s`, `60fps`) + `pcdeck_ep02_cover_1080x1920.png` (`PHONE AS A PC MOUSE` high-CTR light-mode cover).
+   - **Checks & Metadata:** Checks complete (no issues); Title `Turn Any Phone Into a Wireless PC Mouse & Keyboard (Free) #windows #pc`; Audience `No, it's not Made for Kids`; Category `Science and technology`; full SEO description & tags in `marketing/youtube_channel/shorts/ep02_real_dual_device/upload_metadata.md`.
+   - **Manual Action at `8:00 PM IST` Dec 1:** Immediately post & **Pin** comment:
+     `Download PCDeck free for Windows & Linux (wireless trackpad, keyboard, screen control & Wi-Fi file drop) -> https://getpcdeck.com/`
+2. **Instagram Reel — Reel 02 (`@getpcdeck` via Meta Business Suite) — SCHEDULED:**
+   - **Scheduled Time:** **Tue Dec 1, 2026 at 8:30 PM IST (`20:30` GMT+0530)** in Meta Business Suite (`business.facebook.com`, verified in `Content -> Scheduled` as `getpcdeck's video`).
+   - **Asset & Cover:** `marketing/instagram/reels/reel02_real_dual_device/pcdeck_ig_reel02.mp4` (`13.73s`, `9:16`, `No copyright issues found`) + `pcdeck_ig_cover_02_1080x1920.png` (center-safe `4:5` cover), DM-share opener caption + `#pcsetup #windowstips #techhacks #wirelessmouse #pcdeck`.
+   - **Manual Action at `8:35 PM IST` Dec 1:** Share the newly published Reel to Instagram Stories with a clickable **Link Sticker** pointing to `https://getpcdeck.com/` (`Download Free (Windows / Linux)`).
+3. **Optional Next Queue (Wed Dec 2 & Sat Dec 5, 2026):**
+   - **Wed Dec 2 — `8:00 PM IST`:** Horizontal `16:9` walkthrough already rendered and ready at `marketing/youtube_channel/videos/pcdeck_live_demo_16x9.mp4` + high-CTR thumbnail `pcdeck_live_demo_thumb_1280x720.png` (`YOUR PHONE = PC MOUSE`).
+   - **Sat Dec 5 — `8:00 PM IST`:** Episode 03 (Phone Webcam & Mic for Zoom/OBS/Discord — `marketing/youtube_channel/shorts/ep03_phone_webcam_pc/`).
+   - **Store Monitor:** Check Partner Center Submission 12 (`9P4BK16LBGLS`) certification -> when planning Submission 13+, add **`fr-FR`** per Section 22B / `AGENTS.md` Rule 7.
+
+
 
 
 
