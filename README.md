@@ -1,41 +1,52 @@
 # PCDeck - Mobile Touch Display, Trackpad & Remote Control for PC
 
-Turn any smartphone (Android or iOS) into an ultra-low latency **Wireless Touchscreen Monitor**, **Multi-Touch Trackpad**, **Virtual Webcam/Microphone**, and **Gamepad/Keyboard Controller** for your Windows PC over local Wi-Fi.
+Turn any smartphone (Android or iOS) into a low-latency (3–8ms local Wi-Fi) **Wireless Touchscreen Monitor**, **Multi-Touch Trackpad**, **HD Webcam/Microphone**, and **Gamepad/Keyboard Controller** for Windows 10/11 and Linux / Steam Deck.
 
 [![Website](https://img.shields.io/badge/Official_Website-getpcdeck.com-00f0ff?style=flat&logo=vercel)](https://getpcdeck.com/)
+[![GitHub Release](https://img.shields.io/github/v/release/greson719/pcdeck?label=Release&color=10b981)](https://github.com/greson719/pcdeck/releases/latest)
 [![Download](https://img.shields.io/badge/Download_Center-PCDeck-1b44d8?style=flat)](https://getpcdeck.com/download/)
 [![Pricing](https://img.shields.io/badge/Pricing-%243.99_Lifetime_Pro-7c3aed?style=flat)](https://getpcdeck.com/pricing/)
 [![iPhone Webcam](https://img.shields.io/badge/Guide-iPhone_as_PC_Webcam-0ea5e9?style=flat)](https://getpcdeck.com/use-iphone-as-webcam-windows/)
 [![Linux & Steam Deck](https://img.shields.io/badge/Guide-Linux_%26_Steam_Deck-f97316?style=flat)](https://getpcdeck.com/control-linux-pc-from-phone/)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft_Store-PCDeck-0078D4?style=flat&logo=windows)](https://apps.microsoft.com/detail/9P4BK16LBGLS?cid=github_readme)
 
+![PCDeck unified phone trackpad, keyboard, screen mirror, and file transfer suite](https://getpcdeck.com/screenshots/hero-suite.png)
+
 ---
 
 ## Quick Start in 3 Easy Steps
 
 ### 1. Run the PC Server (Windows or Linux)
-Choose either:
-- **Option 1 (Recommended — Microsoft Store)**:
+Choose one:
+- **Option 1 (Recommended — Microsoft Store):**
   
   <a href="https://apps.microsoft.com/detail/9P4BK16LBGLS?cid=github_readme" target="_blank">
     <img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get PCDeck from Microsoft Store" width="160"/>
   </a>
   
-  *Official verified 1-click install, zero SmartScreen prompt, automatic background updates.*
+  *Official signed 1-click install, zero SmartScreen prompt, automatic updates.*
+- **Option 2 (WinGet CLI):** `winget install GresonParichha.PCDeck`
+- **Option 3 (Standalone Portable `.exe`):** Download [`PCDeck.exe`](https://github.com/greson719/pcdeck/releases/latest/download/PCDeck.exe) (`37.5 MB`) from [GitHub Releases](https://github.com/greson719/pcdeck/releases/latest) and verify its SHA-256 hash against [`SHA256SUMS.txt`](https://github.com/greson719/pcdeck/releases/latest/download/SHA256SUMS.txt).
+- **Option 4 (Linux & Steam Deck 1-Line):** Run `curl -sSL https://getpcdeck.com/install.sh | bash` (see [Linux Guide](https://getpcdeck.com/control-linux-pc-from-phone/)).
+- A dashboard opens showing your local Wi-Fi IP and pairing **QR Code**.
 
-  > **Find PCDeck useful?** A quick rating on the [Microsoft Store](https://apps.microsoft.com/detail/9P4BK16LBGLS?cid=github_readme) helps an indie developer like me a lot.
-- **Option 2 (Standalone Portable)**: Double-click [`PCDeck.exe`](file:///c:/Users/GRESON/Documents/mobile_tracpad_for_pc/PCDeck.exe) (or run [`run.bat`](file:///c:/Users/GRESON/Documents/mobile_tracpad_for_pc/run.bat)) in this folder.
-- **Option 3 (Linux & Steam Deck 1-Line)**: Run `curl -sSL https://getpcdeck.com/install.sh | bash` (see [Linux Guide](https://getpcdeck.com/control-linux-pc-from-phone/)).
-- A dashboard will open showing your PC's Wi-Fi IP and an optical **QR Code**. Keep this running in the background.
+### 2. Verify Release Checksums (`v2.8.0`)
+Verify any binary independently in Windows PowerShell (`Get-FileHash PCDeck.exe -Algorithm SHA256`) against [GitHub Releases](https://github.com/greson719/pcdeck/releases/tag/v2.8.0) and [getpcdeck.com/security/](https://getpcdeck.com/security/):
+```text
+113dcfc6dc3963fd367377249e3a72ade4253113107ae6a3820e70cc66a76093  PCDeck.exe (38,756,175 bytes)
+a2f7793d1c8c2f2c8413a21f8835f1ecad8dd6103760d5989b73341e4defe4dc  PCDeck.apk (1,014,612 bytes)
+```
 
-### 2. Connect Your Phone (.apk or Web Browser)
-You have two easy ways to connect:
+> **Find PCDeck useful?** A quick rating on the [Microsoft Store](https://apps.microsoft.com/detail/9P4BK16LBGLS?cid=github_readme) or starring this repository helps an indie developer a lot.
 
-- **Option A (Instant Browser - Zero Phone Install)**:
+### 3. Connect Your Phone (Browser or Optional APK)
+You have two ways to connect:
+
+- **Option A (Instant Browser - Zero Phone Install):**
   - Scan the QR code with your phone camera, or open your PC's IP address (e.g. `http://[YOUR-PC-IP]:8000`) in Safari or Chrome.
   - Works on iPhone, iPad, Android, Mac, and Chromebook with zero app store downloads.
-- **Option B (Android APK)**:
-  - Copy [`PCDeck.apk`](file:///c:/Users/GRESON/Documents/mobile_tracpad_for_pc/PCDeck.apk) to your Android phone and install it for a permanent home screen icon.
+- **Option B (Optional Android APK - `983 KB`):**
+  - Download [`PCDeck.apk`](https://github.com/greson719/pcdeck/releases/latest/download/PCDeck.apk) for background hardware webcam, wireless mic, and native gamepad.
 
 ---
 
