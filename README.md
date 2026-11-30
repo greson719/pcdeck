@@ -25,7 +25,7 @@ Choose one:
   </a>
   
   *Official signed 1-click install, zero SmartScreen prompt, automatic updates.*
-- **Option 2 (WinGet CLI):** `winget install GresonParichha.PCDeck`
+- **Option 2 (WinGet via Microsoft Store):** `winget install 9P4BK16LBGLS --source msstore` *(works immediately; standalone manifest PR [`microsoft/winget-pkgs#479089`](https://github.com/microsoft/winget-pkgs/pull/479089) is pending merge)*
 - **Option 3 (Standalone Portable `.exe`):** Download [`PCDeck.exe`](https://github.com/greson719/pcdeck/releases/latest/download/PCDeck.exe) (`37.5 MB`) from [GitHub Releases](https://github.com/greson719/pcdeck/releases/latest) and verify its SHA-256 hash against [`SHA256SUMS.txt`](https://github.com/greson719/pcdeck/releases/latest/download/SHA256SUMS.txt).
 - **Option 4 (Linux & Steam Deck 1-Line):** Run `curl -sSL https://getpcdeck.com/install.sh | bash` (see [Linux Guide](https://getpcdeck.com/control-linux-pc-from-phone/)).
 - A dashboard opens showing your local Wi-Fi IP and pairing **QR Code**.
