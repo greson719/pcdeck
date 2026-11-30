@@ -434,6 +434,54 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
   5. **Held Until Google Play Store Live:** Product Hunt launch (`@greson_parichha`) + adding Play Store links to AlternativeTo, SaaSHub, Uptodown, Softonic, Uneed, LO4D, Peerlist.
   6. **Commit `d69f283` Deployed Live (`Nov 29`):** Fixed `Organization.sameAs` JSON-LD (`saashub.com/getpcdeck` + social/directory profiles) and added internal links on `/guides/` + `/features/` to `/tools/touchpad-test/`, `/tools/webcam-test/`, `/tools/mic-test/`, and `/download/windows/`.
 
+---
+
+## 22. November 30, 2026 Audit Fixes, GitHub `v2.8.0` Release & French (`fr-FR`) Store Queue
+
+### A. Shipped Code, Release & Search Console Updates (`Nov 30, 2026`)
+- **Commits Deployed (`6e45c1b`, `07cf084`, `4268f0c`):**
+  - Removed last `"zero input lag"` string on `/features/`, updated `/wifi-mouse-alternative/`, unified 21 subpage footers (`app offline vs. optional site analytics`), and de-duplicated all 4 competitor comparison pages (`monect`, `remote-mouse`, `unified-remote`, `wifi-mouse`) with unique walkthroughs, scenarios, and `"When [Competitor] Is Still the Better Choice"` sections.
+  - De-bloated `/` homepage (`#emergency-solutions` converted to concise guide cards, `#setup` converted to first-run Wi-Fi/firewall checklist), added visible `github.com/greson719/pcdeck` links on `/` and `/download/`, added 4 GitHub topics (`remote-control`, `windows-remote`, `wayland`, `control-surface`), and updated `README.md` with `winget install 9P4BK16LBGLS --source msstore` (live; `microsoft/winget-pkgs#479089` still `OPEN` awaiting moderator merge).
+- **GitHub `v2.8.0` Release Published (`Latest`):** Uploaded `PCDeck.exe` (`38,756,175` bytes, SHA-256 `113dcfc6dc3963fd367377249e3a72ade4253113107ae6a3820e70cc66a76093`), `PCDeck.apk` (`1,014,612` bytes, SHA-256 `a2f7793d1c8c2f2c8413a21f8835f1ecad8dd6103760d5989b73341e4defe4dc`), and `SHA256SUMS.txt`. Live `/PCDeck.exe` and `/PCDeck.apk` redirects on `https://getpcdeck.com` verified byte-for-byte against `v2.8.0`.
+- **Google Search Console (`Nov 30`):** `Request indexing` succeeded for `/wifi-mouse-alternative/`, `/features/`, `/security/` before hitting rolling 24h quota at `/download/android/`. **Remaining 6 URLs queued for next window:** `/download/android/`, `/use-phone-as-mouse/`, `/monect-alternative/`, `/remote-mouse-alternative/`, `/unified-remote-alternative/`, `/`. Confirmed `/control-linux-pc-from-phone/` `-57%` Overview alert was a lagging `Nov 17–23` impression dip that already recovered to `18–26/day` on `Nov 25–28` (`URL is on Google`, `0` errors).
+- **Microsoft Partner Center (`9P4BK16LBGLS`):** **Submission 12** (`1152921505702550641`) created and submitted **`In certification`** (`Packages` untouched at `2.8.0.0`): updated English description from `"with zero driver installation"` to `"with optional ViGEmBus driver for Xbox gamepad emulation"`; confirmed `"ensure zero lag or frame drops"` was already removed in Submission 11.
+
+### B. Standing Rule: Auto-Add French (`fr-FR`) on Next Partner Center Submission (`Submission 13+`)
+- **Action Trigger:** Whenever opening **Submission 13** (either after Submission 12 publishes or on the next `.msix` release), automatically add **French (`fr-FR`)** under `Store listings -> Manage languages` in Partner Center (`9P4BK16LBGLS`) using the verified `v2.8.0`-aligned copy below (and keep `en-US`, `de-DE`, and `fr-FR` updated together on all future releases):
+  - **Product Name:** `PCDeck`
+  - **Short Description:**
+    `Transformez votre smartphone en pavé tactile sans fil, clavier mécanique et écran pour votre PC. 100% hors ligne, faible latence locale (3-8ms), sans cloud ni compte.`
+  - **Full Description:**
+    ```text
+    Transformez votre smartphone ou tablette en pavé tactile sans fil, clavier mécanique et écran miroir pour votre PC Windows.
+
+    100% hors ligne, sans cloud, sans compte et sans télémétrie. Connectez votre iPhone, iPad ou appareil Android instantanément via votre Wi-Fi local ou point d'accès mobile - sans connexion Internet requise.
+
+    Points forts :
+    - Télécommande Web instantanée : Fonctionne directement dans Safari et Chrome sans téléchargement d'application.
+    - Faible latence locale (3-8ms) : Défilement fluide, clic par tapotement et contrôle gestuel précis.
+    - Écran & Audio en direct : Miroir de votre écran PC (30 FPS gratuit, 60/120 FPS avec Pro à 3,99 $ en paiement unique) et diffusion du son PC directement sur vos écouteurs.
+    - Webcam, Micro & Manette : Utilisez votre smartphone comme webcam HD et micro sans fil, ou comme manette virtuelle (pilote ViGEmBus optionnel uniquement pour l'émulation manette Xbox).
+    - 100% Privé : Vos données restent strictement confinées à votre réseau local.
+    ```
+  - **Product Features (6 Bullet Points):**
+    1. `Pavé tactile sans fil multi-touch avec défilement fluide`
+    2. `Clavier virtuel avec pavé numérique et commandes multimédia`
+    3. `Miroir d'écran PC (30 FPS gratuit, 60/120 FPS en version Pro)`
+    4. `Streaming audio PC direct vers les écouteurs de votre téléphone`
+    5. `Webcam HD, microphone sans fil et manette virtuelle pour PC`
+    6. `100% Hors ligne et privé : Aucun compte, aucun serveur cloud`
+  - **Search Terms (7 Keywords):**
+    `Pave tactile`, `Souris a distance`, `Souris sans fil`, `Clavier sans fil`, `Ecran miroir PC`, `Webcam sans fil`, `Microphone PC`
+  - **What's New (v2.8.0 Baseline — update per release):**
+    ```text
+    - Miroir d'écran haute fréquence avec synchronisation V-SYNC et contrôle adaptatif
+    - Défilement tactile calibré avec inertie fluide
+    - Transferts de fichiers Wi-Fi locaux fiabilisés avec reprise automatique
+    - Activation Pro locale instantanée et sélecteur multi-PC simplifié
+    ```
+
+
 
 
 

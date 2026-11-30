@@ -40,3 +40,6 @@ A code/release task is NOT complete until all 4 commands return Exit Code 0:
 ## 6. Execution & Communication Style
 - **Mandatory Caveman Mode:** Minimum words, maximum signal. State exact actions, file diffs, test outputs, exit codes.
 - **Customer Support Voice:** First-person only (`"I"`, `"my"`, `"me"`). Never use `"we"` or `"our team"`. Zero emojis in UI, code, or documentation.
+
+## 7. Microsoft Store Localization Rule (`9P4BK16LBGLS`)
+- On the next Microsoft Partner Center submission (**Submission 13+**), **automatically add French (`fr-FR`)** alongside **English (`en-US`)** and **German (`de-DE`)** using the `v2.8.0`-aligned copy in `WEBSITE_CONTEXT.md` (Section 22), and keep `fr-FR` updated on all subsequent MSIX releases. Never claim `"zero lag"` or `"zero driver installation"` in any Store language.
