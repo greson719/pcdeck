@@ -512,6 +512,19 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
    - **Sat Dec 5 — `8:00 PM IST`:** Episode 03 (Phone Webcam & Mic for Zoom/OBS/Discord — `marketing/youtube_channel/shorts/ep03_phone_webcam_pc/`).
    - **Store Monitor:** Check Partner Center Submission 12 (`9P4BK16LBGLS`) certification -> when planning Submission 13+, add **`fr-FR`** per Section 22B / `AGENTS.md` Rule 7.
 
+### C. Empirical Instagram / Shorts Viral & Conversion Recipe (Dec 1, 2026 Audit)
+- **Reel 01 (`DgU5hvoxoVl`, `14s`, Nov 29) Audited Baseline:** `144` views (`119` reach / `124` viewers, `143` non-follower views), `10m 38s` total watch time -> **`5s` average watch time (`~36%`)**, `0` likes/comments/saves/shares, `1` follow, **`0` profile visits / `0` link clicks**.
+- **Verified Root Causes:**
+  1. Synthetic/simulated UI opening + static white promo end-card triggered `~5s` swipe-away drops (`<50%` retention stopped Meta's non-follower expansion).
+  2. Rare emergency hook (`"Dead mouse?"`) had low save/share urgency; caption also posted truncated `"tap the link in bio (@)."` and `@getpcdeck` bio still lacks a clickable external link (`"Free download:"` dead-end).
+  3. Account switching on Android failed with `"Something went wrong"` due to an active Instagram security checkpoint (`"We Detected An Unusual Login Attempt"` on `Android | Nov 30, 10:30AM · Bhubaneswar, India`).
+- **Mandatory Production Recipe for Reel 03+ & Future Shorts:**
+  1. **0–2s Pattern-Interrupt Opening:** Open with **1.5–2.0s real handheld smartphone camera footage** (actual thumb controlling a real laptop/monitor from bed or desk) before cutting into clean screen demo. Avoid purely synthetic motion graphics in the first 3 seconds.
+  2. **Everyday Relatable Hooks (Not Rare Failures):** Target universal habits — *"Stop getting up from bed to pause YouTube/Netflix on your laptop"* or *"Turn an old phone into a Windows trackpad + 2nd screen"* (`>10x` broader DM share & save pool than `"Dead mouse?"`).
+  3. **No Static Promo End-Cards (`9–12s` Loop):** Never freeze onto a white CTA splash screen at the end (kills avg watch time to `5s`). Keep live cursor/screen motion running through the final frame with a compact floating overlay (`"Search: PCDeck"` / `"Comment PC for link"`).
+  4. **Explicit Comment/Save Trigger + Verified Bio Funnel:** Drive early comments with a 1-word prompt (*"Comment **PC** for the free download"* + reply with instructions/link), never truncate `@getpcdeck` in captions, ensure clickable `https://getpcdeck.com/?utm_source=instagram&utm_medium=bio` is set in IG mobile **Edit profile -> Links** (and Bio text includes `getpcdeck.com`), and always share live Reels to IG Stories with a clickable **Link Sticker**.
+
+
 
 
 
