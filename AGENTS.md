@@ -54,6 +54,8 @@ A code/release task is NOT complete until all 4 commands return Exit Code 0:
 - **Short & Reel Viral Conversion Recipe (`WEBSITE_CONTEXT.md` Sec 23C + `marketing/instagram/instagram_strategy.md` Sec 5):**
   - Open `0–2s` with real handheld phone-on-PC camera footage (never synthetic cards alone in first 3s) and everyday hooks (couch media / 2nd screen, not rare `"Dead mouse?"`).
   - **Ban static white end-cards:** Keep `9–12s` live cursor/screen motion running through the final frame (`"5s"` drop-off fix) with a compact overlay CTA (`"Comment PC for link"` / `"Search: PCDeck"`).
-  - Verify live clickable bio link + unbroken `@getpcdeck` caption handle + IG Story **Link Sticker** on every Reel so views convert instead of hitting `0` link clicks.
+  - Verify live clickable bio link + unbroken `@getpcdeck` caption handle on every Reel (skip IG Stories until follower count > 50, since `1` follower reaches `0–1` people).
+- **Google Play & Reddit Revenue Priority (`WEBSITE_CONTEXT.md` Sec 23D):** Dodo Payments sits at **`$21.28 / $50.00`** withdrawal minimum (`~8` more `$3.99` Pro sales needed to fund the `$25` Play Console fee). Prioritize **Reddit silent `16:9` desktop demos** (`marketing/reddit/pcdeck_reddit_demo_16x9.mp4` + `reddit_launch_pack.md`) and YouTube Search over Play-gated launches (Product Hunt).
+
 
 

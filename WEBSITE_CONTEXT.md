@@ -524,6 +524,12 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
   3. **No Static Promo End-Cards (`9–12s` Loop):** Never freeze onto a white CTA splash screen at the end (kills avg watch time to `5s`). Keep live cursor/screen motion running through the final frame with a compact floating overlay (`"Search: PCDeck"` / `"Comment PC for link"`).
   4. **Explicit Comment/Save Trigger + Verified Bio Funnel:** Drive early comments with a 1-word prompt (*"Comment **PC** for the free download"* + reply with instructions/link), never truncate `@getpcdeck` in captions, ensure clickable `https://getpcdeck.com/?utm_source=instagram&utm_medium=bio` is set in IG mobile **Edit profile -> Links** (and Bio text includes `getpcdeck.com`), and always share live Reels to IG Stories with a clickable **Link Sticker**.
 
+### D. Dodo Payments (`$21.28` / `$50` Payout Threshold) & Google Play Gate (`Dec 1, 2026`)
+- **Dodo Payments Live Cash Balance (`app.dodopayments.com/home`, Dec 1, 2026):** **`$21.28`** available (`Next Payout: $21.28`). Payout withdrawal requires reaching **`$50.00`** minimum (`~$28.72` remaining, i.e., **~8 more `$3.99` Pro sales**).
+- **Google Play Console Funding Dependency:** User will **not** pay `$25` for Google Play Console / publish Android on Google Play until Dodo Payments reaches `$50.00` so that payout funds the Play Console registration. Therefore **Reddit desktop launches** (`marketing/reddit/pcdeck_reddit_demo_16x9.mp4` + `reddit_launch_pack.md`) + YouTube Search/Shorts take priority over Play-gated platforms (Product Hunt).
+- **Instagram Follower Context (`@getpcdeck`):** At `1` follower (`Dec 1`), Instagram **Stories reach 0–1 people** (skip IG Stories/Link Stickers until follower count builds via Reels). Bio text updated cleanly on Dec 1 (`Free: https://getpcdeck.com/`) and Reel 01's `@getpcdeck` caption fixed; clickable mobile **Edit profile -> Links** URL still needs to be added on Android.
+
+
 
 
 
