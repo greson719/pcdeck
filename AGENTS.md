@@ -46,16 +46,17 @@ A code/release task is NOT complete until all 4 commands return Exit Code 0:
 
 ## 8. Cross-Account Persistent Handoff & Channel Launch Rules (`WEBSITE_CONTEXT.md` Sec 23)
 - **Full Session State:** Read `WEBSITE_CONTEXT.md` Sections 22–23 and `marketing/youtube_channel/upload_schedule.md` at session start if resuming marketing, Store, GSC, or release tasks across any Antigravity account.
-- **Scheduled Dec 1, 2026 Launches (Already Queued Live in Studio / Business Suite):**
-  - YouTube Short Ep 02 (`KLg0P5Q4cNU`, `https://youtube.com/shorts/KLg0P5Q4cNU`): **Dec 1, 2026 at 8:00 PM IST** -> post & **Pin** `https://getpcdeck.com/` comment as soon as it goes Public.
-  - Instagram Reel 02 (`@getpcdeck` in Meta Business Suite `business.facebook.com`): **Dec 1, 2026 at 8:30 PM IST** -> share to Instagram Stories at `8:35 PM` with `https://getpcdeck.com/` Link Sticker.
+- **Dec 1, 2026 Live Launches:**
+  - YouTube Short Ep 02 (`KLg0P5Q4cNU`, `https://youtube.com/shorts/KLg0P5Q4cNU`): **Public**, `https://getpcdeck.com/` comment **Pinned by `@getpcdeck`**.
+  - Instagram Reel 02 (`https://www.instagram.com/getpcdeck/reel/DgaQItesCNa/`): **Published** (`@getpcdeck`; text Bio updated `Free: https://getpcdeck.com/`, mobile clickable link still pending Android Edit Profile).
+  - Reddit `r/SideProject` (`https://www.reddit.com/r/SideProject/comments/1ya5g2x/i_built_pcdeck_control_windows_linux_from_any/`): **Published** (`u/Old_Boysenberry_4008`); queue `r/software`, `r/windows` (Sunday showcase), `r/SteamDeck` next.
   - Ready unscheduled next asset: `marketing/youtube_channel/videos/pcdeck_live_demo_16x9.mp4` + `pcdeck_live_demo_thumb_1280x720.png` (for **Wed Dec 2, 2026 — 8:00 PM IST**).
 - **Video & Platform CTA Invariants:** Use sample-accurate VFR-to-CFR seeking (`t_mob = t_pc + 17.33s` for `recordings/`), light-mode hardware frames, zero phone zoom, snappy `0.22s` PC punch-ins only, clean `PCDeck` Kokoro TTS (no `"Windows P C"` pause), and keep YouTube (`"check the pinned comment"`) vs. Instagram (`"tap the link in bio"`) CTAs strictly separate.
 - **Short & Reel Viral Conversion Recipe (`WEBSITE_CONTEXT.md` Sec 23C + `marketing/instagram/instagram_strategy.md` Sec 5):**
   - Open `0–2s` with real handheld phone-on-PC camera footage (never synthetic cards alone in first 3s) and everyday hooks (couch media / 2nd screen, not rare `"Dead mouse?"`).
   - **Ban static white end-cards:** Keep `9–12s` live cursor/screen motion running through the final frame (`"5s"` drop-off fix) with a compact overlay CTA (`"Comment PC for link"` / `"Search: PCDeck"`).
   - Verify live clickable bio link + unbroken `@getpcdeck` caption handle on every Reel (skip IG Stories until follower count > 50, since `1` follower reaches `0–1` people).
-- **Google Play & Reddit Revenue Priority (`WEBSITE_CONTEXT.md` Sec 23D):** Dodo Payments sits at **`$21.28 / $50.00`** withdrawal minimum (`~8` more `$3.99` Pro sales needed to fund the `$25` Play Console fee). Prioritize **Reddit silent `16:9` desktop demos** (`marketing/reddit/pcdeck_reddit_demo_16x9.mp4` + `reddit_launch_pack.md`) and YouTube Search over Play-gated launches (Product Hunt).
+- **Google Play, Reddit & `$200–$300/Month` Roadmap (`WEBSITE_CONTEXT.md` Sec 23D–E):** Dodo Payments sits at **`$21.28 / $50.00`** withdrawal minimum (`~8` more `$3.99` Pro sales needed to fund the `$25` Play Console fee). Prioritize **Reddit silent `16:9` desktop demos** (`marketing/reddit/pcdeck_reddit_demo_16x9.mp4` + `reddit_launch_pack.md`) and YouTube Search first; post-Play Store, raise Pro to **`$7.99–$9.99`** with a **5–10 min in-app 60 FPS/Keymapper/Macro Pro preview** + **Google Play Billing** to target `30–35` sales/month (`~$230–$300/mo`).
 
 
 

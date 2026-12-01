@@ -529,6 +529,20 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
 - **Google Play Console Funding Dependency:** User will **not** pay `$25` for Google Play Console / publish Android on Google Play until Dodo Payments reaches `$50.00` so that payout funds the Play Console registration. Therefore **Reddit desktop launches** (`marketing/reddit/pcdeck_reddit_demo_16x9.mp4` + `reddit_launch_pack.md`) + YouTube Search/Shorts take priority over Play-gated platforms (Product Hunt).
 - **Instagram Follower Context (`@getpcdeck`):** At `1` follower (`Dec 1`), Instagram **Stories reach 0–1 people** (skip IG Stories/Link Stickers until follower count builds via Reels). Bio text updated cleanly on Dec 1 (`Free: https://getpcdeck.com/`) and Reel 01's `@getpcdeck` caption fixed; clickable mobile **Edit profile -> Links** URL still needs to be added on Android.
 
+### E. Live Dec 1 Night Launch Status & `$200–$300/Month` Revenue Roadmap
+- **Published Live Tonight (`Dec 1, 2026` IST):**
+  - **YouTube Short Ep 02 (`KLg0P5Q4cNU`, `https://youtube.com/shorts/KLg0P5Q4cNU`):** `Public` at `8:00 PM IST`, pinned comment verified (`Pinned by @getpcdeck -> https://getpcdeck.com/`), first 44 min: `18` views (`YouTube search: 16`, `Other YouTube features: 2`), `2` comments. Ep 01 (`mkR2HLMN6AU`): `430` total views (`108/139` 48h views from YouTube Search; `64%` avg viewed; `38%` Stayed / `62%` Swiped away).
+  - **Instagram Reel 02 (`https://www.instagram.com/getpcdeck/reel/DgaQItesCNa/`):** Published cleanly at `~8:30 PM IST` via Meta Business Suite (`2 posts` live on `@getpcdeck`).
+  - **Reddit (`r/SideProject` — `u/Old_Boysenberry_4008`):** Live at `https://www.reddit.com/r/SideProject/comments/1ya5g2x/i_built_pcdeck_control_windows_linux_from_any/` using custom silent `1280x720` MP4 ([pcdeck_reddit_demo_16x9.mp4](marketing/reddit/pcdeck_reddit_demo_16x9.mp4)). Next Reddit queue in `2–3` days: `r/software`, `r/windows` (Sunday App Showcase), `r/SteamDeck` ([reddit_launch_pack.md](marketing/reddit/reddit_launch_pack.md)).
+- **Analytics Baseline (`Dec 1, 2026`):**
+  - **Vercel:** `Nov 29` `64` visitors (`126` views), `Nov 30` `47` (`87` views, `google.com` search hit `20` visitors / `22` views), `Dec 1` partial UTC (`00:00–13:56 UTC`): `17` visitors / `51` views (`10` Google/Android search, `1` Brave, `10` direct). Directories still show `0` referrals (`AlternativeTo`, `Softonic`, `Uptodown`, `winget-pkgs#479089` still pending).
+  - **Bing Webmaster (`GetRankAndTrafficStats`):** Recovered cleanly (`0` on `Nov 25–26` -> `11` impr `Nov 27` -> `60` impr / `2` clicks `Nov 28` -> `39` impr / `1` click `Nov 29`; `InIndex: 27`, `InLinks: 1`).
+- **Two-Phase Roadmap to Reach `$200–$300/Month` (Replacing `$8–$10/mo` `1%` Conversion at `$3.99`):**
+  1. **Conversion Diagnosis:** Free Core currently gives away trackpad, keyboard, file drop, audio/mic/webcam, AND unlimited `30 FPS` mirroring forever, so ~`99%` of users never hit a Pro trigger; `$3.99` (~`$3.00–$3.25` net) would require `~78` buyers/mo (`~7,800` installs/mo at `1%` vs `~252/mo` today).
+  2. **Phase 1 (Next `2–4` Weeks — Hit `$50` Dodo Payout):** Keep momentum on Reddit desktop utility posts + evergreen YouTube Search (`"How to..."` desktop/Steam Deck tutorials) + Partner Center `fr-FR` Submission 13 to get `~8` more `$3.99` upgrades and pay the `$25` Google Play Console fee.
+  3. **Phase 2 (Post-Play Store — Hit `$230–$300/Month`):** Target `~1,200–1,500` installs/mo at `~2.5%` conversion (`30–35` buyers/mo) by: (a) raising Lifetime Pro to **`$7.99–$9.99`** (~`$7.50–$8.00` net, grandfathering existing buyers), (b) keeping basic Trackpad/Keyboard/File Drop free forever while offering an in-app **5–10 min Pro session preview** of **60/120 FPS Turbo Mirror, Custom Keymapper & 1-tap Desktop Macro Tiles** before stepping back to `30 FPS`, and (c) adding **1-tap Google Play In-App Billing** on Android + launching on Product Hunt.
+
+
 
 
 
