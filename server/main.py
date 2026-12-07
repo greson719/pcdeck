@@ -235,14 +235,6 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
 
-    # Auto-heal: Ensure Windows WLAN autoconfig is enabled on startup
-    if sys.platform == "win32" and not (os.environ.get("CI") or os.environ.get("PYTEST_CURRENT_TEST")):
-        try:
-            if wifi_latency_manager and hasattr(wifi_latency_manager, "startup_auto_heal"):
-                wifi_latency_manager.startup_auto_heal()
-        except Exception:
-            pass
-
     is_test_env = "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST") is not None
 
     if not is_test_env:
@@ -254,13 +246,15 @@ async def lifespan(app: FastAPI):
             print(f"[Startup] Audio engines init error: {e}")
 
         if sys.platform == "win32":
-            try:
-                from server.camera_streamer import is_webcam_driver_installed, camera_streamer
-                if is_webcam_driver_installed():
-                    camera_streamer.start_camera(width=1280, height=720, fps=30)
-                    camera_streamer.stop_camera()
-            except Exception:
-                pass
+            def _probe_virtual_camera():
+                try:
+                    from server.camera_streamer import is_webcam_driver_installed, camera_streamer
+                    if is_webcam_driver_installed():
+                        camera_streamer.start_camera(width=1280, height=720, fps=30)
+                        camera_streamer.stop_camera()
+                except Exception:
+                    pass
+            threading.Thread(target=_probe_virtual_camera, daemon=True, name="PCDeck-CamProbe").start()
 
     yield
 
@@ -832,22 +826,162 @@ except Exception:
     pass
 
 
-# Transfers Directory on PC (Default: Downloads/PCDeck_Transfers)
-TRANSFER_DIR = os.path.join(os.path.expanduser("~"), "Downloads", "PCDeck_Transfers")
-try:
-    os.makedirs(TRANSFER_DIR, exist_ok=True)
-except Exception:
-    safe_local = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PCDeck", "transfers")
+# Transfers Directory on PC (Default: Downloads/PCDeck_Transfers, user-configurable via ~/.pcdeck/app_settings.json)
+_TRANSFER_DIR_LOCK = threading.Lock()
+
+
+def _get_app_settings_path() -> str:
+    """Return the user-writable path to ~/.pcdeck/app_settings.json."""
+    return os.path.join(os.path.expanduser("~"), ".pcdeck", "app_settings.json")
+
+
+def _get_internal_state_dir() -> str:
+    """Return a writable internal state directory (MSIX-safe, outside user transfer folder)."""
+    base = os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else None
+    state_dir = os.path.join(base, "PCDeck") if base else os.path.join(os.path.expanduser("~"), ".pcdeck")
     try:
-        os.makedirs(safe_local, exist_ok=True)
-        TRANSFER_DIR = safe_local
+        os.makedirs(state_dir, exist_ok=True)
     except Exception:
-        import tempfile
-        TRANSFER_DIR = os.path.join(tempfile.gettempdir(), "PCDeck_Transfers")
+        state_dir = os.path.join(os.path.expanduser("~"), ".pcdeck")
         try:
-            os.makedirs(TRANSFER_DIR, exist_ok=True)
+            os.makedirs(state_dir, exist_ok=True)
         except Exception:
             pass
+    return state_dir
+
+
+def _is_dir_writable(path: str) -> bool:
+    """Create directory if needed and verify write access without leaving probe files."""
+    if not path:
+        return False
+    try:
+        os.makedirs(path, exist_ok=True)
+        if not os.path.isdir(path):
+            return False
+        probe = os.path.join(path, f".pcdeck_probe_{os.getpid()}_{threading.get_ident()}")
+        with open(probe, "wb") as f:
+            f.write(b"1")
+        try:
+            os.remove(probe)
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _resolve_default_transfer_dir() -> str:
+    """Resolve the default PC receiving directory with safe writable fallbacks."""
+    import tempfile
+    candidates = [
+        os.path.join(os.path.expanduser("~"), "Downloads", "PCDeck_Transfers"),
+        os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PCDeck", "transfers"),
+        os.path.join(tempfile.gettempdir(), "PCDeck_Transfers"),
+    ]
+    for cand in candidates:
+        try:
+            os.makedirs(cand, exist_ok=True)
+            if os.path.isdir(cand):
+                return os.path.abspath(cand)
+        except Exception:
+            continue
+    return os.path.abspath(candidates[0])
+
+
+def get_default_transfer_dir() -> str:
+    """Return the default PC receiving directory path."""
+    return _resolve_default_transfer_dir()
+
+
+def _load_configured_transfer_dir() -> Optional[str]:
+    """Read custom transfer_dir from ~/.pcdeck/app_settings.json if configured."""
+    try:
+        cfg_path = _get_app_settings_path()
+        if os.path.exists(cfg_path):
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            raw = data.get("transfer_dir")
+            if isinstance(raw, str) and raw.strip():
+                return os.path.abspath(os.path.expanduser(raw.strip()))
+    except Exception:
+        pass
+    return None
+
+
+_DEFAULT_TRANSFER_DIR = _resolve_default_transfer_dir()
+TRANSFER_DIR = _load_configured_transfer_dir()
+if not TRANSFER_DIR or not _is_dir_writable(TRANSFER_DIR):
+    TRANSFER_DIR = _DEFAULT_TRANSFER_DIR
+_LAST_BOUND_TRANSFER_DIR = TRANSFER_DIR
+
+
+def get_transfer_dir() -> str:
+    """Return the active PC receiving directory, syncing live with user configuration."""
+    global TRANSFER_DIR, _LAST_BOUND_TRANSFER_DIR
+    with _TRANSFER_DIR_LOCK:
+        # Respect direct in-memory overrides (e.g. test fixtures monkeypatching TRANSFER_DIR)
+        if TRANSFER_DIR and TRANSFER_DIR != _LAST_BOUND_TRANSFER_DIR:
+            try:
+                os.makedirs(TRANSFER_DIR, exist_ok=True)
+            except Exception:
+                pass
+            return TRANSFER_DIR
+
+        configured = _load_configured_transfer_dir()
+        if configured and _is_dir_writable(configured):
+            TRANSFER_DIR = configured
+            _LAST_BOUND_TRANSFER_DIR = configured
+            return configured
+
+        default_dir = _resolve_default_transfer_dir()
+        TRANSFER_DIR = default_dir
+        _LAST_BOUND_TRANSFER_DIR = default_dir
+        return default_dir
+
+
+def set_transfer_dir(new_path: Optional[str]) -> Tuple[bool, str, str]:
+    """Persist and activate a custom PC receiving folder (or reset to default when None/empty).
+
+    Returns (ok, active_path, error_message).
+    """
+    global TRANSFER_DIR, _LAST_BOUND_TRANSFER_DIR
+    with _TRANSFER_DIR_LOCK:
+        if new_path is None or not str(new_path).strip():
+            target = _resolve_default_transfer_dir()
+            reset_to_default = True
+        else:
+            target = os.path.abspath(os.path.expanduser(str(new_path).strip()))
+            reset_to_default = False
+            if not _is_dir_writable(target):
+                return False, TRANSFER_DIR, f"Folder is not writable: {target}"
+
+        cfg_path = _get_app_settings_path()
+        cfg_dir = os.path.dirname(cfg_path)
+        data = {}
+        try:
+            if os.path.exists(cfg_path):
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                    if isinstance(loaded, dict):
+                        data = loaded
+        except Exception:
+            data = {}
+
+        if reset_to_default:
+            data.pop("transfer_dir", None)
+        else:
+            data["transfer_dir"] = target
+
+        try:
+            os.makedirs(cfg_dir, exist_ok=True)
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except Exception as e:
+            return False, TRANSFER_DIR, f"Failed to save setting: {e}"
+
+        TRANSFER_DIR = target
+        _LAST_BOUND_TRANSFER_DIR = target
+        return True, target, ""
 
 
 def format_bytes(bytes_num: int) -> str:
@@ -1104,7 +1238,7 @@ async def get_info():
         "url": f"http://{live_ip}:{SERVER_PORT}",
         "ssl_url": f"https://{live_ip}:{SERVER_SSL_PORT}",
         "token": get_pairing_token(),
-        "transfer_dir": TRANSFER_DIR,
+        "transfer_dir": get_transfer_dir(),
         "clients_connected": get_unique_client_count(),
         "pro_active": is_pro_client(),
         "network": net_health,
@@ -1164,8 +1298,9 @@ def get_windows_drives():
 async def get_quick_places():
     """Get system quick access directories and drive letters."""
     home = os.path.expanduser("~")
+    transfer_dir = get_transfer_dir()
     places = [
-        {"name": "📥 Received from Phone", "path": TRANSFER_DIR, "icon": "📥"},
+        {"name": "📥 Received from Phone", "path": transfer_dir, "icon": "📥", "is_transfer_dir": True},
         {"name": "⬇️ Downloads", "path": os.path.join(home, "Downloads"), "icon": "⬇️"},
         {"name": "🖥️ Desktop", "path": os.path.join(home, "Desktop"), "icon": "🖥️"},
         {"name": "📄 Documents", "path": os.path.join(home, "Documents"), "icon": "📄"},
@@ -1182,8 +1317,9 @@ async def get_quick_places():
 @app.api_route("/api/fs/browse/", methods=["GET", "POST", "OPTIONS", "HEAD"])
 async def browse_directory(path: str = ""):
     """Browse any directory on PC with rich file and folder metadata."""
+    transfer_dir = os.path.abspath(get_transfer_dir())
     if not path or not os.path.exists(path):
-        path = TRANSFER_DIR
+        path = transfer_dir
 
     path = os.path.abspath(path)
     parent = os.path.dirname(path) if os.path.dirname(path) != path else None
@@ -1226,6 +1362,7 @@ async def browse_directory(path: str = ""):
         "current_path": path,
         "parent_path": parent,
         "is_root": parent is None,
+        "is_transfer_dir": os.path.normcase(path) == os.path.normcase(transfer_dir),
         "folders": folders,
         "files": files,
         "total_items": len(folders) + len(files),
@@ -1260,7 +1397,8 @@ async def upload_file_stream(
 
     # Resolve destination directory
     raw_dest = x_dest_dir or dest_dir or dir or path or request.query_params.get("dest_dir") or ""
-    target_directory = os.path.abspath(TRANSFER_DIR)
+    default_transfer_dir = os.path.abspath(get_transfer_dir())
+    target_directory = default_transfer_dir
     if raw_dest:
         try:
             cand = os.path.abspath(urllib.parse.unquote_plus(raw_dest))
@@ -1271,7 +1409,7 @@ async def upload_file_stream(
     try:
         os.makedirs(target_directory, exist_ok=True)
     except Exception:
-        target_directory = os.path.abspath(TRANSFER_DIR)
+        target_directory = default_transfer_dir
         os.makedirs(target_directory, exist_ok=True)
 
     # Safely parse offset (from header or query parameter)
@@ -1354,7 +1492,8 @@ async def upload_file_to_folder(
         return JSONResponse(status_code=400, content={"error": "No file uploaded"})
 
     raw_dest = dest_dir or dir or path
-    target_directory = os.path.abspath(TRANSFER_DIR)
+    default_transfer_dir = os.path.abspath(get_transfer_dir())
+    target_directory = default_transfer_dir
     if raw_dest:
         try:
             cand = os.path.abspath(urllib.parse.unquote_plus(raw_dest))
@@ -1365,7 +1504,7 @@ async def upload_file_to_folder(
     try:
         os.makedirs(target_directory, exist_ok=True)
     except Exception:
-        target_directory = os.path.abspath(TRANSFER_DIR)
+        target_directory = default_transfer_dir
         os.makedirs(target_directory, exist_ok=True)
 
     clean_filename = sanitize_windows_filename(target_file.filename or "upload.dat")
@@ -1419,11 +1558,12 @@ async def verify_file_on_pc(
     target_path = path or ""
     if not target_path and filename:
         clean_name = sanitize_windows_filename(filename)
-        raw_dest = dest_dir or TRANSFER_DIR
+        default_transfer_dir = get_transfer_dir()
+        raw_dest = dest_dir or default_transfer_dir
         try:
             target_dir = os.path.abspath(urllib.parse.unquote_plus(raw_dest))
         except Exception:
-            target_dir = os.path.abspath(TRANSFER_DIR)
+            target_dir = os.path.abspath(default_transfer_dir)
         target_path = os.path.join(target_dir, clean_name)
 
     if not target_path:
@@ -1761,7 +1901,7 @@ def _perform_open_file(target: str):
         except Exception:
             pass
     if not target or not os.path.exists(target):
-        target = TRANSFER_DIR
+        target = get_transfer_dir()
     try:
         os.startfile(os.path.abspath(target))
         return {"status": "ok", "path": target}
@@ -1807,7 +1947,7 @@ async def open_file_location_on_pc(request: Request, path: Optional[str] = None)
         except Exception:
             pass
     if not target or not os.path.exists(target):
-        target = TRANSFER_DIR
+        target = get_transfer_dir()
 
     try:
         target = os.path.abspath(target)
@@ -1833,11 +1973,12 @@ async def open_file_location_on_pc(request: Request, path: Optional[str] = None)
 @app.api_route("/api/fs/open-transfers-folder", methods=["GET", "POST", "OPTIONS"])
 @app.api_route("/api/fs/open-transfers-folder/", methods=["GET", "POST", "OPTIONS"])
 async def open_transfers_folder_on_pc():
-    """Directly open the default PC Transfers directory in Windows Explorer."""
+    """Directly open the configured PC Transfers directory in Windows Explorer."""
     try:
-        os.makedirs(TRANSFER_DIR, exist_ok=True)
-        os.startfile(TRANSFER_DIR)
-        return {"status": "ok", "path": TRANSFER_DIR}
+        tdir = get_transfer_dir()
+        os.makedirs(tdir, exist_ok=True)
+        os.startfile(tdir)
+        return {"status": "ok", "path": tdir}
     except Exception as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
 
@@ -2078,7 +2219,7 @@ async def make_directory(
         except Exception:
             p_dir = os.path.abspath(p_dir)
     if not p_dir or not os.path.exists(p_dir):
-        p_dir = TRANSFER_DIR
+        p_dir = get_transfer_dir()
     clean_name = sanitize_windows_filename(f_name)
     if not clean_name or clean_name in ("upload.dat", ".", ".."):
         return JSONResponse(status_code=400, content={"error": "Invalid folder name"})
@@ -2132,21 +2273,21 @@ async def rename_item(
 
 @app.get("/api/files/list")
 async def list_transfers():
-    return await browse_directory(TRANSFER_DIR)
+    return await browse_directory(get_transfer_dir())
 
 @app.post("/api/files/upload")
 async def upload_file_legacy(file: UploadFile = File(...)):
-    return await upload_file_to_folder(file=file, dest_dir=TRANSFER_DIR)
+    return await upload_file_to_folder(file=file, dest_dir=get_transfer_dir())
 
 @app.get("/api/files/download/{filename}")
 async def download_file_legacy(request: Request, filename: str):
     clean_name = sanitize_windows_filename(filename)
-    return await download_any_file(request=request, path=os.path.join(TRANSFER_DIR, clean_name))
+    return await download_any_file(request=request, path=os.path.join(get_transfer_dir(), clean_name))
 
 @app.post("/api/files/open/{filename}")
 async def open_file_legacy(filename: str):
     clean_name = sanitize_windows_filename(filename)
-    return _perform_open_file(os.path.join(TRANSFER_DIR, clean_name))
+    return _perform_open_file(os.path.join(get_transfer_dir(), clean_name))
 
 _last_store_review_time: float = 0.0
 
@@ -2181,12 +2322,12 @@ async def api_open_store_review():
 
 @app.post("/api/files/open-folder")
 async def open_transfer_folder_legacy():
-    return _perform_open_file(TRANSFER_DIR)
+    return _perform_open_file(get_transfer_dir())
 
 @app.post("/api/files/delete/{filename}")
 async def delete_file_legacy(filename: str):
     clean_name = sanitize_windows_filename(filename)
-    return perform_delete_item(os.path.join(TRANSFER_DIR, clean_name))
+    return perform_delete_item(os.path.join(get_transfer_dir(), clean_name))
 
 
 @app.get("/")
@@ -2618,7 +2759,7 @@ def get_connected_devices() -> list:
     """Detect all attached Android devices via ADB with device model and state info."""
     devices = []
     adb_bin = get_adb_path()
-    last_dev_file = os.path.join(TRANSFER_DIR, "last_wireless_adb.txt")
+    last_dev_file = os.path.join(_get_internal_state_dir(), "last_wireless_adb.txt")
     try:
         def _parse_devices():
             res = subprocess.run(
@@ -3831,7 +3972,7 @@ def banner():
     print(f"{Fore.GREEN}  [+] Local LAN IP   : {Fore.WHITE}{LOCAL_IP}")
     print(f"{Fore.GREEN}  [+] Server Port    : {Fore.WHITE}{SERVER_PORT}")
     print(f"{Fore.GREEN}  [+] Web URL        : {Fore.CYAN}{SERVER_URL}")
-    print(f"{Fore.GREEN}  [+] Transfers Dir  : {Fore.YELLOW}{TRANSFER_DIR}")
+    print(f"{Fore.GREEN}  [+] Transfers Dir  : {Fore.YELLOW}{get_transfer_dir()}")
     print(f"{Fore.GREEN}  [+] Desktop Hub    : {Fore.CYAN}{SERVER_URL}/desktop")
     print(Fore.CYAN + "-" * 60)
     print(Fore.YELLOW + "  Scan QR code in the Mobile App to Connect:")

@@ -139,3 +139,53 @@ def test_ipc_direct_dispatch_without_recursive_polling(shared_tk_root):
 
     assert len(calls) == 1, f"Expected 1 wakeup call, got {len(calls)}"
     root.destroy()
+
+
+def test_startup_and_network_health_never_run_ui_subprocesses(shared_tk_root, monkeypatch):
+    """Verify PCDeckProGUI init and _update_network_health never execute netsh/ipconfig/schtasks on the UI thread."""
+    import subprocess
+    from server.wifi_latency_manager import wifi_latency_manager
+
+    main_thread_id = threading.get_ident()
+    ui_subprocesses = []
+    real_run = subprocess.run
+
+    def mock_run(*args, **kwargs):
+        if threading.get_ident() == main_thread_id:
+            ui_subprocesses.append(args[0] if args else kwargs)
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout=b"", stderr=b"")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    monkeypatch.setattr(gui.PCDeckProGUI, "start_server", lambda self: None)
+
+    root = tk.Toplevel(shared_tk_root)
+    root.withdraw()
+    app = gui.PCDeckProGUI(root, start_minimized=True)
+
+    # Clear any cached hardware info to guarantee cached_only=True is enforced on UI ticks
+    wifi_latency_manager._cached_hw = {"band": "5GHz", "speed_mbps": 866.0, "signal_pct": 95}
+    delattr(wifi_latency_manager, "_cached_hw")
+    app._update_network_health()
+
+    assert ui_subprocesses == [], f"Blocking subprocess ran on UI thread: {ui_subprocesses}"
+    app.quit_application()
+
+
+def test_restart_server_does_not_sleep_on_ui_thread(shared_tk_root, monkeypatch):
+    """Verify restart_server schedules server restart asynchronously without time.sleep on the UI thread."""
+    monkeypatch.setattr(gui.PCDeckProGUI, "start_server", lambda self: None)
+    root = tk.Toplevel(shared_tk_root)
+    root.withdraw()
+    app = gui.PCDeckProGUI(root, start_minimized=True)
+
+    sleep_calls = []
+    monkeypatch.setattr(time, "sleep", lambda s: sleep_calls.append(s))
+    scheduled = []
+    orig_after = root.after
+    monkeypatch.setattr(root, "after", lambda ms, fn=None, *a: (scheduled.append(ms), orig_after(ms, fn, *a))[1])
+
+    app.restart_server()
+    assert sleep_calls == [], f"restart_server blocked UI thread with time.sleep: {sleep_calls}"
+    assert any(ms >= 200 for ms in scheduled)
+    app.quit_application()

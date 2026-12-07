@@ -4784,7 +4784,7 @@
           (data.places || []).forEach(p => {
             const btn = document.createElement('button');
             btn.className = 'fs-place-chip';
-            if (p.path === state.currentFsPath || (!state.currentFsPath && p.path.toLowerCase().includes('pcdeck_transfers'))) {
+            if (p.path === state.currentFsPath || (!state.currentFsPath && (p.is_transfer_dir || p.path.toLowerCase().includes('pcdeck_transfers')))) {
               btn.classList.add('active');
             }
             btn.textContent = `${p.icon} ${p.name.replace(/^[^\s]+\s/, '')}`;
@@ -4864,7 +4864,7 @@
           } catch (e) {}
 
           if (el.fsCurrentPath) {
-            const isTransfers = data.current_path.replace(/\\/g, '/').toLowerCase().endsWith('downloads/pcdeck_transfers') || data.current_path.replace(/\\/g, '/').toLowerCase().endsWith('pcdeck_transfers');
+            const isTransfers = !!data.is_transfer_dir || data.current_path.replace(/\\/g, '/').toLowerCase().endsWith('downloads/pcdeck_transfers') || data.current_path.replace(/\\/g, '/').toLowerCase().endsWith('pcdeck_transfers');
             el.fsCurrentPath.textContent = isTransfers ? 'Received from Phone' : data.current_path;
             el.fsCurrentPath.title = data.current_path;
           }

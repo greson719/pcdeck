@@ -122,8 +122,12 @@ class WiFiLatencyManager:
         self.qos_engine = AdaptiveQoSEngine()
 
         if not (os.environ.get("CI") or os.environ.get("PYTEST_CURRENT_TEST")):
-            # Auto-heal on startup: restore any leftover disabled WLAN autoconfig state
-            self.startup_auto_heal()
+            # Auto-heal off the import thread so startup never stalls on netsh subprocesses
+            threading.Thread(
+                target=self.startup_auto_heal,
+                daemon=True,
+                name="PCDeck-LatencyAutoHeal",
+            ).start()
 
             # Register atexit handler so OS Wi-Fi configuration is guaranteed restored
             atexit.register(self._cleanup_on_exit)
@@ -169,11 +173,18 @@ class WiFiLatencyManager:
         with self._lock:
             return self.qos_engine.active_profile.drop_threshold_s
 
-    def get_hardware_info(self) -> Dict[str, Any]:
-        """Detects current physical Wi-Fi hardware adapter, band (2.4G/5G/6G), and link speed."""
+    def get_hardware_info(self, cached_only: bool = False) -> Dict[str, Any]:
+        """Detects current physical Wi-Fi hardware adapter, band (2.4G/5G/6G), and link speed.
+
+        When cached_only=True, returns the most recent cached snapshot (or safe defaults)
+        immediately without spawning netsh/ipconfig subprocesses on the UI thread.
+        """
         now = time.time()
         with self._lock:
-            if hasattr(self, "_cached_hw") and (now - getattr(self, "_last_hw_time", 0) < 5.0):
+            has_cache = hasattr(self, "_cached_hw")
+            if cached_only and has_cache:
+                return dict(self._cached_hw)
+            if not cached_only and has_cache and (now - getattr(self, "_last_hw_time", 0) < 5.0):
                 return dict(self._cached_hw)
 
         info = {
@@ -185,6 +196,8 @@ class WiFiLatencyManager:
             "adapter": "Wi-Fi Adapter",
             "ssid": "",
         }
+        if cached_only:
+            return info
         try:
             if wifi_manager and hasattr(wifi_manager, "get_current_wifi_status"):
                 status_data = wifi_manager.get_current_wifi_status()
@@ -226,12 +239,12 @@ class WiFiLatencyManager:
             self._last_hw_time = now
         return dict(info)
 
-    def get_network_health(self) -> Dict[str, Any]:
+    def get_network_health(self, cached_only: bool = False) -> Dict[str, Any]:
         """
         Calculates honest, dynamic network health metrics based on live RTT,
         jitter, and connection recency with physical hardware stats and active QoS profile.
         """
-        hw = self.get_hardware_info()
+        hw = self.get_hardware_info(cached_only=cached_only)
         with self._lock:
             rtt = self._smoothed_rtt_ms
             age = time.time() - self._last_rtt_update

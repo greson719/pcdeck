@@ -52,6 +52,182 @@ else:
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
+LOG_FILE = os.path.join(os.path.expanduser("~"), "pcdeck_pro_debug.log")
+CRASH_LOG_FILE = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PCDeck", "crash.log")
+NATIVE_CRASH_LOG_FILE = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PCDeck", "native_crash.log")
+try:
+    os.makedirs(os.path.dirname(CRASH_LOG_FILE), exist_ok=True)
+except Exception:
+    pass
+
+
+def log_debug(msg: str):
+    line = f"[{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n"
+    for p in (LOG_FILE, CRASH_LOG_FILE):
+        try:
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(line)
+        except Exception:
+            pass
+
+
+_SINGLE_INSTANCE_MUTEX_HANDLE = None
+_IPC_WNDPROC_REF = None
+_NATIVE_CRASH_FH = None
+
+IPC_WINDOW_CLASS = "PCDeck_IPC_Class"
+IPC_WINDOW_NAME = "PCDeck_IPC_Window"
+IPC_MESSAGE_STRING = "PCDeck_SingleInstance_ShowApp"
+IPC_EVENT_GLOBAL = r"Global\PCDeck_ShowApp_Event"
+IPC_EVENT_LOCAL = r"Local\PCDeck_ShowApp_Event"
+
+
+def signal_existing_instance_to_show(event_names=None, window_class=None, message_string=None):
+    """
+    Sends IPC signals to the running primary instance to wake up, un-hide from tray,
+    and bring its Tkinter GUI to the foreground. Uses dual mechanisms:
+    1. Win32 Named Event (SetEvent) for instant non-blocking wake up.
+    2. RegisterWindowMessageW broadcast and direct post to dedicated IPC window class.
+    3. Fallback: FindWindowW title scanning and ShowWindow/SetForegroundWindow.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+
+        target_events = event_names if event_names is not None else [IPC_EVENT_GLOBAL, IPC_EVENT_LOCAL]
+        target_class = window_class if window_class is not None else IPC_WINDOW_CLASS
+        target_msg = message_string if message_string is not None else IPC_MESSAGE_STRING
+
+        # 1. Signal Win32 Named Event (instant, immune to window state or desktop focus restrictions)
+        for ev_name in target_events:
+            try:
+                kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+                kernel32.OpenEventW.restype = wintypes.HANDLE
+                kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+                kernel32.SetEvent.restype = wintypes.BOOL
+                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+                kernel32.CloseHandle.restype = wintypes.BOOL
+
+                h_ev = kernel32.OpenEventW(0x0002, False, ev_name)  # EVENT_MODIFY_STATE = 0x0002
+                if h_ev:
+                    kernel32.SetEvent(h_ev)
+                    kernel32.CloseHandle(h_ev)
+            except Exception:
+                pass
+
+        # 2. Post Registered Windows Message via custom window class and session broadcast
+        try:
+            user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+            user32.RegisterWindowMessageW.restype = ctypes.c_uint
+            user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+            user32.FindWindowW.restype = wintypes.HWND
+            user32.PostMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
+            user32.PostMessageW.restype = wintypes.BOOL
+
+            wm_show = user32.RegisterWindowMessageW(target_msg)
+            if wm_show:
+                hwnd_ipc = user32.FindWindowW(target_class, None)
+                if hwnd_ipc:
+                    user32.PostMessageW(hwnd_ipc, wm_show, 0, 0)
+        except Exception:
+            pass
+
+        # 3. Fallback: Title scan for direct HWND restore
+        try:
+            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.ShowWindow.restype = wintypes.BOOL
+            user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+            user32.SetForegroundWindow.restype = wintypes.BOOL
+
+            for title in [
+                "PCDeck - Wireless PC Touch Deck & Streamer",
+                "PCDeck Pro - Wireless PC Touch Deck & Streamer",
+                "PCDeck Pro",
+                "PCDeck Server",
+            ]:
+                hwnd = user32.FindWindowW(None, title)
+                if hwnd:
+                    user32.ShowWindow(hwnd, 9)  # 9 = SW_RESTORE
+                    user32.SetForegroundWindow(hwnd)
+                    break
+        except Exception:
+            pass
+    except Exception as e:
+        log_debug(f"Signal existing instance failed: {e}")
+
+
+def acquire_single_instance_lock(is_tray_launch: bool = False) -> bool:
+    """
+    Enforce strict single-instance mutual exclusion via Win32 Named Mutex.
+    Uses bInitialOwner=True to atomically take ownership and prevent startup race conditions.
+    Retains handle until process termination (never explicitly closed during shutdown).
+    """
+    global _SINGLE_INSTANCE_MUTEX_HANDLE
+    if _SINGLE_INSTANCE_MUTEX_HANDLE is not None:
+        return True
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.windll.kernel32
+            ERROR_ALREADY_EXISTS = 183
+
+            kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+            kernel32.CreateMutexW.restype = wintypes.HANDLE
+
+            # Session-local mutex first (always accessible to medium integrity / packaged apps)
+            mutex_names = [
+                r"Local\PCDeck_SingleInstance_Mutex_Pro",
+                r"Global\PCDeck_SingleInstance_Mutex_Pro"
+            ]
+            for mutex_name in mutex_names:
+                h_mutex = kernel32.CreateMutexW(None, True, mutex_name)
+                last_error = kernel32.GetLastError()
+                # If a valid handle was returned and ERROR_ALREADY_EXISTS, an instance is genuinely running
+                if h_mutex and last_error == ERROR_ALREADY_EXISTS:
+                    log_debug(f"PCDeck instance already running (detected via {mutex_name}).")
+                    if not is_tray_launch:
+                        signal_existing_instance_to_show()
+                    return False
+
+                # If mutex was successfully created and owned without collision
+                if h_mutex and last_error == 0:
+                    _SINGLE_INSTANCE_MUTEX_HANDLE = h_mutex
+                    break
+        except Exception as e:
+            log_debug(f"Mutex creation exception: {e}")
+    return True
+
+
+def _enable_native_crash_logging():
+    """Enable faulthandler writing to %LOCALAPPDATA%\\PCDeck\\native_crash.log for C/Win32 crash diagnostics."""
+    global _NATIVE_CRASH_FH
+    if _NATIVE_CRASH_FH is not None or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        import faulthandler
+        if os.path.exists(NATIVE_CRASH_LOG_FILE) and os.path.getsize(NATIVE_CRASH_LOG_FILE) > 262144:
+            os.replace(NATIVE_CRASH_LOG_FILE, NATIVE_CRASH_LOG_FILE + ".1")
+        _NATIVE_CRASH_FH = open(NATIVE_CRASH_LOG_FILE, "a", encoding="utf-8")
+        faulthandler.enable(file=_NATIVE_CRASH_FH, all_threads=True)
+    except Exception:
+        pass
+
+
+# Fast pre-import single-instance gate so duplicate launches exit in <2ms without loading cv2/fastapi/uvicorn
+if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
+    _early_tray_launch = any(arg in sys.argv for arg in ("--tray", "--minimized", "--startup", "-m"))
+    if not acquire_single_instance_lock(is_tray_launch=_early_tray_launch):
+        log_debug("Duplicate instance detected at startup (pre-import). Exiting cleanly.")
+        sys.exit(0)
+    _enable_native_crash_logging()
+
 # Suppress benign Windows connection reset exceptions (WinError 10054/10053) on abrupt mobile client disconnect
 if sys.platform == "win32":
     try:
@@ -70,7 +246,6 @@ from PIL import Image, ImageTk
 import qrcode
 import uvicorn
 
-LOG_FILE = os.path.join(os.path.expanduser("~"), "pcdeck_pro_debug.log")
 from server.license_manager import verify_license, activate_license_online, save_license
 
 def load_pc_license() -> dict:
@@ -688,21 +863,6 @@ class CTkModernLabel(tk.Label):
         return super().cget(attribute_name)
 
 
-CRASH_LOG_FILE = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PCDeck", "crash.log")
-try:
-    os.makedirs(os.path.dirname(CRASH_LOG_FILE), exist_ok=True)
-except Exception:
-    pass
-
-def log_debug(msg: str):
-    line = f"[{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n"
-    for p in (LOG_FILE, CRASH_LOG_FILE):
-        try:
-            with open(p, "a", encoding="utf-8") as f:
-                f.write(line)
-        except Exception:
-            pass
-
 def global_excepthook(exc_type, exc_value, exc_tb):
     header = f"[{datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] UNCAUGHT EXCEPTION:\n"
     for p in (LOG_FILE, CRASH_LOG_FILE):
@@ -775,6 +935,9 @@ try:
         SERVER_SSL_PORT,
         SERVER_URL,
         TRANSFER_DIR,
+        get_transfer_dir,
+        set_transfer_dir,
+        get_default_transfer_dir,
         app,
         controller,
         streamer,
@@ -797,6 +960,9 @@ except ImportError:
         SERVER_SSL_PORT,
         SERVER_URL,
         TRANSFER_DIR,
+        get_transfer_dir,
+        set_transfer_dir,
+        get_default_transfer_dir,
         app,
         controller,
         streamer,
@@ -918,14 +1084,16 @@ def find_asset(*candidate_names):
     return None
 
 
+_CRISP_HICON_CACHE = {}
+
+
 def apply_crisp_window_icon(window):
     """
     Sets high-DPI crystal-sharp icon for Window title bar, Alt+Tab switcher, and Windows Taskbar.
-    Directly interfaces with Win32 WM_SETICON, SetClassLongPtrW (with 64-bit ctypes argtypes),
-    and SetWindowPos on all native HWNDs (frame + child + ancestors) to ensure Windows 11 Taskbar never shows Tk feather.
+    Caches resized PhotoImages per root interpreter and HICON handles globally, and uses async
+    PostMessageW rather than blocking SendMessageW or <Map> resize loops.
     """
     try:
-        # Ensure Tkinter geometry / wrapper frame is initialized
         try:
             window.update_idletasks()
         except Exception:
@@ -948,7 +1116,6 @@ def apply_crisp_window_icon(window):
             except Exception:
                 pass
 
-        # Load multi-res PNG photos for Tkinter window iconphoto (Alt+Tab & Window manager)
         png_file = find_asset(
             "PCDeck_Mouse_Logo.png",
             "PCDeck_Master_Logo.png",
@@ -959,13 +1126,17 @@ def apply_crisp_window_icon(window):
         )
         if png_file:
             try:
-                base_img = Image.open(png_file)
-                photos = []
-                for s in [16, 20, 24, 32, 40, 48, 64, 128, 256]:
-                    resized = base_img.resize((s, s), Image.Resampling.LANCZOS)
-                    photos.append(ImageTk.PhotoImage(resized))
-                window.iconphoto(True, *photos)
-                window._crisp_icons = photos
+                tk_root = window._root()
+                cached_photos = getattr(tk_root, "_pcdeck_crisp_photos", None)
+                if cached_photos is None:
+                    base_img = Image.open(png_file)
+                    cached_photos = [
+                        ImageTk.PhotoImage(base_img.resize((s, s), Image.Resampling.LANCZOS), master=tk_root)
+                        for s in (16, 24, 32, 48, 64, 128, 256)
+                    ]
+                    tk_root._pcdeck_crisp_photos = cached_photos
+                window.iconphoto(True, *cached_photos)
+                window._crisp_icons = cached_photos
             except Exception as e:
                 log_debug(f"iconphoto setting error: {e}")
 
@@ -1012,61 +1183,54 @@ def apply_crisp_window_icon(window):
                     ICON_SMALL = 0
                     GCLP_HICON = -14
                     GCLP_HICONSM = -34
-                    SWP_FLAGS = 0x0020 | 0x0002 | 0x0001 | 0x0004  # SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
 
-                    # Exact system icon dimensions for current monitor DPI
-                    cx_big = user32.GetSystemMetrics(11) or 32     # SM_CXICON
-                    cy_big = user32.GetSystemMetrics(12) or 32     # SM_CYICON
-                    cx_small = user32.GetSystemMetrics(49) or 16   # SM_CXSMICON
-                    cy_small = user32.GetSystemMetrics(50) or 16   # SM_CYSMICON
+                    cx_big = user32.GetSystemMetrics(11) or 32
+                    cy_big = user32.GetSystemMetrics(12) or 32
+                    cx_small = user32.GetSystemMetrics(49) or 16
+                    cy_small = user32.GetSystemMetrics(50) or 16
 
-                    LoadImageW = user32.LoadImageW
-                    LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-                    LoadImageW.restype = ctypes.c_void_p
+                    cache_key = (ico_abs, cx_big, cy_big, cx_small, cy_small)
+                    hicons = _CRISP_HICON_CACHE.get(cache_key)
+                    if hicons is None:
+                        LoadImageW = user32.LoadImageW
+                        LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+                        LoadImageW.restype = ctypes.c_void_p
+                        hicon_big = LoadImageW(None, ico_abs, IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
+                        hicon_small = LoadImageW(None, ico_abs, IMAGE_ICON, cx_small, cy_small, LR_LOADFROMFILE)
+                        hicons = (hicon_big, hicon_small)
+                        _CRISP_HICON_CACHE[cache_key] = hicons
+                    else:
+                        hicon_big, hicon_small = hicons
 
-                    SendMessageW = user32.SendMessageW
-                    SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
-                    SendMessageW.restype = ctypes.c_void_p
+                    PostMessageW = user32.PostMessageW
+                    PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+                    PostMessageW.restype = ctypes.c_int
 
                     SetClassLongPtr = getattr(user32, "SetClassLongPtrW", None) or getattr(user32, "SetClassLongW", None)
                     if SetClassLongPtr:
                         SetClassLongPtr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
                         SetClassLongPtr.restype = ctypes.c_void_p
 
-                    hicon_big = LoadImageW(None, ico_abs, IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
-                    hicon_small = LoadImageW(None, ico_abs, IMAGE_ICON, cx_small, cy_small, LR_LOADFROMFILE)
-
                     for h in hwnds:
                         if hicon_big:
-                            SendMessageW(h, WM_SETICON, ICON_BIG, hicon_big)
+                            PostMessageW(h, WM_SETICON, ICON_BIG, hicon_big)
                             if SetClassLongPtr:
                                 try:
                                     SetClassLongPtr(h, GCLP_HICON, hicon_big)
                                 except Exception:
                                     pass
                         if hicon_small:
-                            SendMessageW(h, WM_SETICON, ICON_SMALL, hicon_small)
+                            PostMessageW(h, WM_SETICON, ICON_SMALL, hicon_small)
                             if SetClassLongPtr:
                                 try:
                                     SetClassLongPtr(h, GCLP_HICONSM, hicon_small)
                                 except Exception:
                                     pass
-                        try:
-                            user32.SetWindowPos(h, None, 0, 0, 0, 0, SWP_FLAGS)
-                        except Exception:
-                            pass
                 except Exception as e:
                     log_debug(f"Win32 icon injection warning: {e}")
 
             _inject_win32_icons()
-            window.after(10, _inject_win32_icons)
-            window.after(50, _inject_win32_icons)
-            window.after(200, _inject_win32_icons)
-            window.after(600, _inject_win32_icons)
-            try:
-                window.bind("<Map>", lambda e: _inject_win32_icons(), add="+")
-            except Exception:
-                pass
+            window.after(150, _inject_win32_icons)
     except Exception as e:
         log_debug(f"apply_crisp_window_icon error: {e}")
 
@@ -1161,7 +1325,7 @@ class PCDeckProGUI:
         self.review_card = None
 
         if not is_msix_packaged():
-            self._cleanup_legacy_autostart()
+            threading.Thread(target=self._cleanup_legacy_autostart, daemon=True, name="PCDeck-LegacyAutostartCleanup").start()
         else:
             self._cleanup_msix_rogue_shortcuts()
         self._build_ui()
@@ -1753,8 +1917,8 @@ class PCDeckProGUI:
         initial_tab = getattr(self, "current_tab", "connect")
         self._switch_tab(initial_tab)
 
-        # Start live uptime ticker
-        self._start_uptime_ticker()
+        # Start live uptime ticker after UI enters event loop
+        self.root.after(200, self._start_uptime_ticker)
 
     def _build_tab_connect(self):
         container = self.tab_connect
@@ -2206,18 +2370,42 @@ class PCDeckProGUI:
             bg=self.c_surface_2,
             justify="left",
             wraplength=280,
-        ).pack(anchor="w", padx=12, pady=(0, 8))
+        ).pack(anchor="w", padx=12, pady=(0, 4))
+
+        self.tools_transfer_dir_var = tk.StringVar(value=self._format_transfer_dir_label(get_transfer_dir()))
+        tk.Label(
+            tile_recv,
+            textvariable=self.tools_transfer_dir_var,
+            font=F_SMALL,
+            fg=self.c_accent,
+            bg=self.c_surface_2,
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(0, 6))
+
+        recv_btn_row = tk.Frame(tile_recv, bg=self.c_surface_2)
+        recv_btn_row.pack(fill="x", padx=12, pady=(0, 10))
 
         CTkModernButton(
-            tile_recv,
-            text="Open transfers folder",
+            recv_btn_row,
+            text="Open folder",
             font=F_BUTTON,
             fg=self.c_text,
             bg=self.c_surface_3,
             corner_radius=8,
             height=36,
             command=self.open_transfers_folder,
-        ).pack(fill="x", padx=12, pady=(0, 10))
+        ).pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        CTkModernButton(
+            recv_btn_row,
+            text="Change",
+            font=F_BUTTON,
+            fg="#ffffff",
+            bg=self.c_accent,
+            corner_radius=8,
+            height=36,
+            command=self.change_transfers_folder,
+        ).pack(side="left")
 
         # Main Card 2: PC AUDIO & HARDWARE STREAMING
         audio_card = CTkModernFrame(
@@ -2532,6 +2720,75 @@ class PCDeckProGUI:
             activebackground=self.c_surface,
             command=self.save_settings,
         ).pack(side="left")
+
+        recv_row = tk.Frame(app_card, bg=self.c_surface)
+        recv_row.pack(fill="x", padx=14, pady=(2, 10))
+
+        tk.Label(
+            recv_row,
+            text="Received files folder:",
+            font=F_BODY,
+            fg=self.c_text,
+            bg=self.c_surface,
+        ).pack(side="left", padx=(0, 8))
+
+        self.transfer_dir_var = tk.StringVar(value=self._format_transfer_dir_label(get_transfer_dir()))
+        path_box = CTkModernFrame(
+            recv_row,
+            bg=self.c_surface_2,
+            corner_radius=6,
+            highlightbackground=self.c_border,
+            highlightthickness=1,
+        )
+        path_box.pack(side="left", fill="x", expand=True, padx=(0, 8))
+
+        self.transfer_dir_lbl = tk.Label(
+            path_box,
+            textvariable=self.transfer_dir_var,
+            font=F_SMALL,
+            fg=self.c_text,
+            bg=self.c_surface_2,
+            anchor="w",
+            padx=8,
+            pady=5,
+        )
+        self.transfer_dir_lbl.pack(fill="x")
+
+        self.btn_change_transfer_dir = CTkModernButton(
+            recv_row,
+            text="Change...",
+            font=F_BUTTON_SMALL,
+            fg="#ffffff",
+            bg=self.c_accent,
+            corner_radius=6,
+            height=30,
+            command=self.change_transfers_folder,
+        )
+        self.btn_change_transfer_dir.pack(side="left", padx=(0, 6))
+
+        CTkModernButton(
+            recv_row,
+            text="Open",
+            font=F_BUTTON_SMALL,
+            fg=self.c_text,
+            bg=self.c_surface_3,
+            corner_radius=6,
+            height=30,
+            command=self.open_transfers_folder,
+        ).pack(side="left", padx=(0, 6))
+
+        self.btn_reset_transfer_dir = CTkModernButton(
+            recv_row,
+            text="Reset",
+            font=F_BUTTON_SMALL,
+            fg=self.c_text,
+            bg=self.c_surface_3,
+            corner_radius=6,
+            height=30,
+            command=self.reset_transfers_folder,
+        )
+        self.btn_reset_transfer_dir.pack(side="left")
+        self._refresh_transfer_dir_ui()
 
         # Card 3: PCDECK PRO LICENSE & SUPPORT
         lic_card = CTkModernFrame(
@@ -2885,11 +3142,11 @@ class PCDeckProGUI:
             pass
 
     def _update_network_health(self):
-        """Updates network quality, latency, hardware band (2.4G/5G/6G), and link speed dynamically."""
+        """Updates network quality, latency, hardware band (2.4G/5G/6G), and link speed dynamically from cache."""
         try:
             from server.wifi_latency_manager import wifi_latency_manager
 
-            health = wifi_latency_manager.get_network_health() if wifi_latency_manager else {"active": False}
+            health = wifi_latency_manager.get_network_health(cached_only=True) if wifi_latency_manager else {"active": False}
             hw = health.get("hardware", {})
             band = hw.get("band", "Wi-Fi")
             speed = hw.get("speed_mbps", 0.0)
@@ -3399,19 +3656,70 @@ class PCDeckProGUI:
         except Exception:
             pass
 
+    @staticmethod
+    def _format_transfer_dir_label(path: str, max_len: int = 44) -> str:
+        """Compact long paths cleanly so they fit inside the Settings and Tools cards."""
+        if not path:
+            return ""
+        if len(path) <= max_len:
+            return path
+        tail_len = max_len - 14
+        return f"{path[:11]}...{path[-tail_len:]}"
+
+    def _refresh_transfer_dir_ui(self):
+        """Sync Settings and Tools path labels and Reset button state with active transfer dir."""
+        active = get_transfer_dir()
+        default_dir = get_default_transfer_dir()
+        short = self._format_transfer_dir_label(active)
+        if hasattr(self, "transfer_dir_var"):
+            self.transfer_dir_var.set(short)
+        if hasattr(self, "tools_transfer_dir_var"):
+            self.tools_transfer_dir_var.set(short)
+        is_default = os.path.normcase(os.path.abspath(active)) == os.path.normcase(os.path.abspath(default_dir))
+        if hasattr(self, "btn_reset_transfer_dir") and self.btn_reset_transfer_dir.winfo_exists():
+            self.btn_reset_transfer_dir.config(state="disabled" if is_default else "normal")
+
+    def change_transfers_folder(self):
+        """Prompt user to pick a custom PC folder for receiving files from connected phones."""
+        current = get_transfer_dir()
+        chosen = filedialog.askdirectory(
+            parent=self.root,
+            initialdir=current if os.path.isdir(current) else os.path.expanduser("~"),
+            title="Select folder for files received from phone",
+        )
+        if not chosen:
+            return
+        ok, active, err = set_transfer_dir(chosen)
+        if not ok:
+            messagebox.showerror("Invalid Folder", err or "Cannot write to the selected folder.")
+            return
+        self._refresh_transfer_dir_ui()
+
+    def reset_transfers_folder(self):
+        """Reset PC receiving folder back to default Downloads/PCDeck_Transfers."""
+        ok, active, err = set_transfer_dir(None)
+        if not ok:
+            messagebox.showerror("Error", err or "Could not reset transfers folder.")
+            return
+        self._refresh_transfer_dir_ui()
+
     def open_transfers_folder(self):
         try:
-            os.startfile(TRANSFER_DIR)
+            tdir = get_transfer_dir()
+            os.makedirs(tdir, exist_ok=True)
+            os.startfile(tdir)
         except Exception as e:
             messagebox.showerror("Error", f"Could not open folder: {e}")
 
     def send_files_to_phone(self):
         files = filedialog.askopenfilenames(title="Select files to share with phone")
         if files:
+            tdir = get_transfer_dir()
+            os.makedirs(tdir, exist_ok=True)
             copied = 0
             for f in files:
                 try:
-                    dest = os.path.join(TRANSFER_DIR, os.path.basename(f))
+                    dest = os.path.join(tdir, os.path.basename(f))
                     shutil.copy2(f, dest)
                     copied += 1
                 except Exception:
@@ -3682,21 +3990,6 @@ class PCDeckProGUI:
             winreg.CloseKey(key)
             if val:
                 # Migrate to authoritative Startup shortcut and purge registry key
-                self._update_task_scheduler_autostart(True)
-                return True
-        except Exception:
-            pass
-
-        # 3. Legacy Migration Check: Task Scheduler
-        try:
-            res = subprocess.run(
-                ["schtasks", "/query", "/tn", "PCDeck"],
-                capture_output=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-                timeout=3
-            )
-            if res.returncode == 0:
-                # Migrate to authoritative Startup shortcut and purge task
                 self._update_task_scheduler_autostart(True)
                 return True
         except Exception:
@@ -4305,18 +4598,22 @@ class PCDeckProGUI:
     def restart_server(self):
         if self.server:
             self.server.should_exit = True
-            time.sleep(0.5)
         if hasattr(self, "ssl_server") and self.ssl_server:
             self.ssl_server.should_exit = True
         self.is_running = False
-        self.start_server()
-        self.refresh_network_ip()
-        self.status_pill.config(
-            text=f"● SERVER: [ONLINE] ({getattr(self, 'current_ip', LOCAL_IP)}:{SERVER_PORT})",
-            bg=C_SUCCESS,
-            fg=C_BG,
-        )
-        messagebox.showinfo("PCDeck", "Server restarted successfully!")
+
+        def _finish_restart():
+            self.start_server()
+            self.refresh_network_ip()
+            if hasattr(self, "status_pill") and self.status_pill.winfo_exists():
+                self.status_pill.config(
+                    text=f"● SERVER: [ONLINE] ({getattr(self, 'current_ip', LOCAL_IP)}:{SERVER_PORT})",
+                    bg=C_SUCCESS,
+                    fg=C_BG,
+                )
+            messagebox.showinfo("PCDeck", "Server restarted successfully!")
+
+        self.root.after(300, _finish_restart)
 
     def stop_server(self):
         if self.server:
@@ -4516,13 +4813,15 @@ class PCDeckProGUI:
                 ip = get_local_ip()
                 self._cached_ip = ip
 
-                # 2. Wi-Fi status check (netsh wlan show interfaces & ipconfig)
-                # Query on startup, when IP changes, or every 45s (netsh runs completely off the UI thread!)
+                # 2. Wi-Fi status & hardware link cache refresh (netsh/ipconfig run strictly off UI thread!)
                 ip_changed = (ip != getattr(self, "_last_bg_ip", ""))
-                if ip_changed or (tick % 15 == 0):
+                if ip_changed or (tick % 5 == 0):
                     self._last_bg_ip = ip
                     try:
-                        self._cached_wifi_status = get_current_wifi_status(force=ip_changed)
+                        if wifi_latency_manager:
+                            wifi_latency_manager.get_hardware_info(cached_only=False)
+                        if ip_changed or (tick % 15 == 0):
+                            self._cached_wifi_status = get_current_wifi_status(force=ip_changed)
                     except Exception:
                         pass
 
@@ -6311,7 +6610,9 @@ class PhoneRemoteWindow:
                 )
                 if len(res.stdout) > 1000:
                     filename = f"Phone_Screenshot_{int(time.time())}.png"
-                    filepath = os.path.join(TRANSFER_DIR, filename)
+                    tdir = get_transfer_dir()
+                    os.makedirs(tdir, exist_ok=True)
+                    filepath = os.path.join(tdir, filename)
                     with open(filepath, "wb") as f:
                         f.write(res.stdout)
                     try:
@@ -6361,136 +6662,6 @@ def elevate_if_needed():
                 sys.exit(0)
         except Exception as e:
             log_debug(f"Elevation request failed: {e}")
-
-
-_SINGLE_INSTANCE_MUTEX_HANDLE = None
-_IPC_WNDPROC_REF = None
-
-IPC_WINDOW_CLASS = "PCDeck_IPC_Class"
-IPC_WINDOW_NAME = "PCDeck_IPC_Window"
-IPC_MESSAGE_STRING = "PCDeck_SingleInstance_ShowApp"
-IPC_EVENT_GLOBAL = r"Global\PCDeck_ShowApp_Event"
-IPC_EVENT_LOCAL = r"Local\PCDeck_ShowApp_Event"
-
-
-def signal_existing_instance_to_show(event_names=None, window_class=None, message_string=None):
-    """
-    Sends IPC signals to the running primary instance to wake up, un-hide from tray,
-    and bring its Tkinter GUI to the foreground. Uses dual mechanisms:
-    1. Win32 Named Event (SetEvent) for instant non-blocking wake up.
-    2. RegisterWindowMessageW broadcast and direct post to dedicated IPC window class.
-    3. Fallback: FindWindowW title scanning and ShowWindow/SetForegroundWindow.
-    """
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.windll.kernel32
-        user32 = ctypes.windll.user32
-
-        target_events = event_names if event_names is not None else [IPC_EVENT_GLOBAL, IPC_EVENT_LOCAL]
-        target_class = window_class if window_class is not None else IPC_WINDOW_CLASS
-        target_msg = message_string if message_string is not None else IPC_MESSAGE_STRING
-
-        # 1. Signal Win32 Named Event (instant, immune to window state or desktop focus restrictions)
-        for ev_name in target_events:
-            try:
-                kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-                kernel32.OpenEventW.restype = wintypes.HANDLE
-                kernel32.SetEvent.argtypes = [wintypes.HANDLE]
-                kernel32.SetEvent.restype = wintypes.BOOL
-                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-                kernel32.CloseHandle.restype = wintypes.BOOL
-
-                h_ev = kernel32.OpenEventW(0x0002, False, ev_name)  # EVENT_MODIFY_STATE = 0x0002
-                if h_ev:
-                    kernel32.SetEvent(h_ev)
-                    kernel32.CloseHandle(h_ev)
-            except Exception:
-                pass
-
-        # 2. Post Registered Windows Message via custom window class and session broadcast
-        try:
-            user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
-            user32.RegisterWindowMessageW.restype = ctypes.c_uint
-            user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-            user32.FindWindowW.restype = wintypes.HWND
-            user32.PostMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
-            user32.PostMessageW.restype = wintypes.BOOL
-
-            wm_show = user32.RegisterWindowMessageW(target_msg)
-            if wm_show:
-                hwnd_ipc = user32.FindWindowW(target_class, None)
-                if hwnd_ipc:
-                    user32.PostMessageW(hwnd_ipc, wm_show, 0, 0)
-        except Exception:
-            pass
-
-        # 3. Fallback: Title scan for direct HWND restore
-        try:
-            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-            user32.ShowWindow.restype = wintypes.BOOL
-            user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-            user32.SetForegroundWindow.restype = wintypes.BOOL
-
-            for title in [
-                "PCDeck - Wireless PC Touch Deck & Streamer",
-                "PCDeck Pro - Wireless PC Touch Deck & Streamer",
-                "PCDeck Pro",
-                "PCDeck Server",
-            ]:
-                hwnd = user32.FindWindowW(None, title)
-                if hwnd:
-                    user32.ShowWindow(hwnd, 9)  # 9 = SW_RESTORE
-                    user32.SetForegroundWindow(hwnd)
-                    break
-        except Exception:
-            pass
-    except Exception as e:
-        log_debug(f"Signal existing instance failed: {e}")
-
-
-def acquire_single_instance_lock(is_tray_launch: bool = False) -> bool:
-    """
-    Enforce strict single-instance mutual exclusion via Win32 Named Mutex.
-    Uses bInitialOwner=True to atomically take ownership and prevent startup race conditions.
-    Retains handle until process termination (never explicitly closed during shutdown).
-    """
-    global _SINGLE_INSTANCE_MUTEX_HANDLE
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            from ctypes import wintypes
-            kernel32 = ctypes.windll.kernel32
-            ERROR_ALREADY_EXISTS = 183
-            ERROR_ACCESS_DENIED = 5
-
-            kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-            kernel32.CreateMutexW.restype = wintypes.HANDLE
-
-            # Session-local mutex first (always accessible to medium integrity / packaged apps)
-            mutex_names = [
-                r"Local\PCDeck_SingleInstance_Mutex_Pro",
-                r"Global\PCDeck_SingleInstance_Mutex_Pro"
-            ]
-            for mutex_name in mutex_names:
-                h_mutex = kernel32.CreateMutexW(None, True, mutex_name)
-                last_error = kernel32.GetLastError()
-                # If a valid handle was returned and ERROR_ALREADY_EXISTS, an instance is genuinely running
-                if h_mutex and last_error == ERROR_ALREADY_EXISTS:
-                    log_debug(f"PCDeck instance already running (detected via {mutex_name}).")
-                    if not is_tray_launch:
-                        signal_existing_instance_to_show()
-                    return False
-
-                # If mutex was successfully created and owned without collision
-                if h_mutex and last_error == 0:
-                    _SINGLE_INSTANCE_MUTEX_HANDLE = h_mutex
-                    break
-        except Exception as e:
-            log_debug(f"Mutex creation exception: {e}")
-    return True
 
 
 def start_single_instance_ipc_server(root: tk.Tk, on_show_callback, event_names=None, window_class=None, message_string=None):
@@ -6760,10 +6931,11 @@ def main():
     import multiprocessing
     multiprocessing.freeze_support()
     start_minimized = any(arg in sys.argv for arg in ["--tray", "--minimized", "--startup", "-m"])
-    # Enforce strict single-instance check before any UI, socket, or thread creation
-    if not acquire_single_instance_lock(is_tray_launch=start_minimized):
+    # Enforce single-instance check if main() was imported & called directly (no-op if already locked pre-import)
+    if _SINGLE_INSTANCE_MUTEX_HANDLE is None and not acquire_single_instance_lock(is_tray_launch=start_minimized):
         log_debug("Duplicate instance detected at startup. Exiting cleanly.")
         sys.exit(0)
+    _enable_native_crash_logging()
 
     try:
         log_debug(f"Starting PCDeck Pro GUI Application... (start_minimized={start_minimized}, admin={is_admin()})")

@@ -548,6 +548,65 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
   2. **Measure Real Bottleneck Before Coding:** High Dodo abandonment = checkout/price/PPP issue (run quick web price test e.g. `$4.99` directly on Dodo without building Play Billing); low Pro modal/checkout clicks = either pairing activation friction or free `30 FPS` / `10 MB/s` already satisfies users.
   3. **Respect Lifetime Treadmill & Low-ROI Work:** One-time sales reset to `$0/mo` every month; Reddit/Product Hunt are short spikes. Focus on repeatable English organic acquisition (`Microsoft Store` ranking, SEO, proven `YouTube Search`) before building complex trial engines, `fr-FR` micro-optimizations (`~10` installs), or Google Play Billing.
 
+---
+
+## 24. December 2, 2026 GSC Surge Audit, Dodo Funnel Fix & Anonymized Buyer Outreach
+
+### A. Google Search Console Nov 30 Surge Breakdown (`getpcdeck.com`, `/u/1/`)
+- **Day-over-Day Jump (`Nov 30` vs `Nov 29`):** Clicks **`10 -> 22` (`+120%`)**, Impressions **`274 -> 363` (`+32%`)**, CTR **`3.6% -> 6.1%`**, Avg Position **`12.8 -> 11.3`** across `59` queries, `26` pages, `67` countries (`19` non-branded clicks vs `3` branded `pcdeck`).
+- **Pages Unlocked by Nov 29 `Request Indexing` & `d69f283` Links:**
+  - `/use-pc-without-keyboard/` (`61` impr, `1` click), `/connect-pc-to-pc-wifi/` (`36` impr), `/use-pc-without-internet/` (`28` impr, `1` click), `/tools/touchpad-test/` (`2` clicks / `13` impr vs `0 / 16`), `/tools/webcam-test/` (`23` impr).
+  - Top click pages on `Nov 30`: `/` (`5 / 20`), `/browser-pc-remote/` (`4 / 11`), `/use-phone-as-mouse/` (`2 / 56`), `/use-phone-as-keyboard/` (`2 / 22`), `/tools/touchpad-test/` (`2 / 13`), `/stream-pc-audio-to-phone/` (`2 / 6`).
+  - Top countries (`Nov 30`): `US` (`5 / 91`), `IN` (`3 / 54`), `BR` (`3 / 12`), `IR` (`2 / 4`), plus `1` click each from `CA`, `PH`, `TR`, `VN`, `KW`, `TN`.
+
+### B. Dodo Payments Live Funnel Audit & Settings Applied (`Dec 2, 2026`)
+- **All-Time Dashboard Metrics (`app.dodopayments.com`):** Gross **`$34.75`**, Net **`$23.15`**, Cash Position **`$22.15`**, Next Payout **`$21.20`** (`$0.00` Payouts Received, `0` refunds, `0` disputes).
+- **Checkout Funnel (`All time`):** **`222` Checkouts opened** -> **`15` payment attempts** (`12` Succeeded, `2` Requires payment method, `1` Requires customer action) across **`5` unique paying customers** (`93.2%` left without entering card/UPI; `~2.25%` unique buyers per checkout).
+- **Last 30 Days (`Nov 3 – Dec 2`):** **`3` sales** (`$4.88` gross / **`$3.14` net**); **`0` US/UK/CA/FR sales** despite `US` being #1 in Store (`33` installs) and GSC (`5` clicks).
+- **All 12 Historical Sales (Anonymized):**
+  - `Customer A` (`DE`, `8` payments `Oct 11–18`, `€3.18 × 7 + €3.17 × 1`, `$28.48` gross; multi-PC user across `7` PCs).
+  - `Customer B` (`KH`, `Oct 31`, `$1.39` gross -> `-$0.49` fee [`35.3%`] -> **`$0.90` net**).
+  - `Customer C` (`SA`, `Nov 4`, `$2.29` gross / `$1.99` item / `-$0.30` tax / `-$0.54` fee -> **`$1.45` net**).
+  - `Customer D` (`ID`, `Nov 21`, `$1.19` gross -> `-$0.45` fee [`37.8%`] -> **`$0.74` net**).
+  - `Customer E` (`IN` UPI, `Dec 2`, `₹135.73` / `$1.40` gross / `$1.19` item / `-$0.21` tax / `-$0.24` fee -> **`$0.95` net**).
+- **Settings Updated & Verified Persisted (`Dec 2, 2026`):**
+  - **`Adaptive Currency Fees Inclusive` -> `ON`** (merchant absorbs 2%–4% FX conversion fee instead of surprising buyers at checkout). `Tax Inclusive Pricing` (`OFF`) and `$3.99 USD` base price left untouched.
+  - **PPP Country Tiers Updated:** Raised **18 Tier-1 markets to `100%`** (`AU`, `AT`, `BE`, `CA`, `DE`, `DK`, `FI`, `FR`, `GB`, `IE`, `JP`, `KR`, `LU`, `NL`, `NO`, `NZ`, `SG`, `SE` — previously `DE`/`FR` were `75%`, `GB`/`CA` `85%`, `AU`/`NZ` `90%`) and raised **19 top active/traffic emerging markets to `50%` floor** (`IN`, `ID`, `BR`, `EG`, `PH`, `VN`, `TR`, `PK`, `BD`, `TH`, `UA`, `KH`, `CO`, `AR`, `CL`, `RO`, `BG`, `NG`, `ZA`) so fixed `$0.40–$0.45` card fees stop consuming `35%–38%` per sale (`91` smaller countries remain `30%–45%` due to Dodo's per-row manual UI).
+  - **Payout Mechanics Confirmed:** `$50` triggers payout automatically (`4th`/`18th`), with `$5` deducted under `$1,000` (or `$25` for non-US USD SWIFT wire; verify local INR settlement). Raise minimum payout threshold inside Dodo (`$150–$200`) once above `$50` to avoid losing `10%` per `$50` withdrawal.
+
+### C. Anonymized Pro Buyer Email History & Dec 2 Outreach (`gresonparichha719@gmail.com`)
+- **Customer A (`DE`, `Oct 11–20`, 10-message thread):** Multi-PC power user (`7` Windows PCs + Android); praised **PC-to-Android audio/music streaming**, **screen mirroring**, **Recent Computers switcher**, and fast support (reported leaving a 5-star MS Store review Oct 18, though not visible under default non-DE Store locale). Earlier friction: `<v2.7.4` Store lag, uppercase key bug, adapter-reset 3-slot limit (resolved in `v2.7.5–v2.7.6`). Check-in sent `Dec 2, 21:04 IST`.
+- **Customer B (`KH`, `Oct 31–Nov 1`, `$1.39`):** Emailed `8 min` post-purchase (`"key not working"` on old APK); instructed `Nov 1` to update `PCDeck.apk`. Check-in sent `Dec 2, 21:05 IST`.
+- **Customer C (`SA`, `Nov 4–6`, `$2.29`):** Emailed `24 min` post-purchase (`"key isn't working"` — activated on mobile while Windows PC stayed Free). Check-in sent `Dec 2, 21:08 IST` -> **Replied `Dec 2, 21:46 IST`:** *"It's working now. I bought it because I wanted to use the 60 fps on both devices."* Follow-up sent `22:16 IST` with clickable Store URL `https://apps.microsoft.com/detail/9P4BK16LBGLS` (avoid `ms-windows-store://` links in email clients).
+- **Customer D (`ID`, `Nov 21`, `$1.19`) & Customer E (`IN`, `Dec 2`, `$1.40`):** `0` support issues (`v2.7.9+`/`v2.8.0` phone-to-PC auto-sync working smoothly). Check-ins sent `Dec 2, 21:25 IST` and `21:43 IST`.
+- **No-Spam Rule:** All 5 buyers have received 1 check-in; do **not** send follow-up reminders to non-responders.
+
+### D. Free-Tier & Pricing Guardrails Confirmed (`Dec 2, 2026`)
+- **Public Free-Forever Promise ([pricing/index.html](pricing/index.html)):** Explicitly promises Trackpad, Keyboard, `30 FPS` Screen Mirror, PC Audio Streaming, `720p` Webcam/Mic (no watermark), Standard Gamepad, and `10 MB/s` file transfers are free forever with no ads. Never revoke already-promised free features (risks 1-star MS Store reviews).
+- **Next Validation Window (`1–2` weeks):** Watch whether `Fees Inclusive: ON` + `Tier-1 100%` + `50%` floor reduces Dodo's `93%` checkout drop-off and monitor buyer replies (`Audio`, `Screen Mirror`, `60 FPS`, and `Multi-PC` are the verified Pro drivers). Before any future price hike (`$4.99–$5.99 + PPP`, not `$9.99` blindly), keep `$3.99` synced across `static/index.html`, `static/app.js`, `server/gui.py`, `pricing/`, `README.md`, and Microsoft Store, and prioritize non-blocking in-app Pro visibility (e.g., `10 MB/s` large-file upgrade bar, Custom App Shortcut Decks).
+
+### E. Microsoft Store Install/Review Audit & YouTube Studio Deep Dive (`Dec 2, 2026`)
+- **Microsoft Partner Center (`9P4BK16LBGLS`, verified `Dec 2`):**
+  - **Reviews (`All markets` & `Lifetime`):** `1` total rating/review (`5` stars, `"Great !!"`, `US`, `v2.8.0.0`, `Nov 21, 2026`); `Germany (DE)` shows **`0` ratings and `0` reviews** (Customer A's Oct 18 review was not recorded by Microsoft, not hidden by locale filter).
+  - **Acquisitions:** `Dec 2` partial (`00:00–13:00 UTC`): `5` installs / `28` page views; `24h` (`Dec 1 14:00 – Dec 2 13:00 UTC`): `10` installs / `45` views; `Dec 1`: `11` (`39` views, `28.21%`); `Nov 30`: `12` (`38` views, `31.58%`); `Nov 29`: `11` (`45` views, `24.44%`). Last 30 days (`Nov 2 – Dec 1`): `271` installs, `787` page views, `34.43%` conversion, `99.63%` install success (`7-day` avg `11.6/day`). Top 30d markets: `IN 44 (16.24%)`, `US 33 (12.18%)`, `BR 15 (5.54%)`, `DE 11 (4.06%)`, `GB 10 (3.69%)`, `EG 9 (3.32%)`, `FR 9 (3.32%)`.
+  - **GitHub Releases (`Dec 2`):** `v2.8.0` at `19` `.exe` + `53` `.apk` (`302` total `.exe` + `395` total `.apk` across all tags; `+4` `.exe` and `+37` `.apk` since Dec 1).
+- **YouTube Studio (`@getpcdeck`, verified `Dec 2`):**
+  - **Channel (`28d/7d`):** `670` views, `3,169` thumbnail impr, `2.8%` CTR, `0` subs, `47.2%` Stayed to watch; **`71.5%` (`479/670`) from YouTube Search**, `26.9%` (`180`) Shorts feed.
+  - **Ep 01 (`mkR2HLMN6AU`, simulated UI, `19s`):** `448` views (`60.2%` Search, `38.9%` Shorts feed), `1.9%` CTR (`1,959` impr), **`38.3%` Stayed to watch / `61.7%` Swiped away**, `64.8%` avg % viewed (`0:12`), steepest drop `-13.4 pp` at `0:04–0:05`. Top search terms: `how to share pdf from phone to laptop`, `how to transfer data from android to pc without cable`, `phone into pc`, `racing car games`.
+  - **Ep 02 (`KLg0P5Q4cNU`, real dual-device, `15s`):** `386` views in ~24h (**`96.1%` Search = `371` views**, `9` Shorts feed), **`4.3%` CTR** (`2,050` impr), **`75.3%` Stayed to watch / `24.7%` Swiped away**, `81.1%` avg % viewed (`77.7%` retention curve, `0:11–0:12`). Retention held `127.5% -> 68.8%` through `0:12`, then suffered a **`-21.3 pp` cliff at `0:13–0:14` (`68.8% -> 47.5%`)** caused by the spoken CTA outro (`"Search PCDeck and click the first link..."`).
+- **Rejected Assets & Raw Footage Audit (`Dec 2`):**
+  - User rejected `marketing/youtube_channel/videos/pcdeck_live_demo_16x9.mp4` (`bad / not looking good`) — **do NOT upload it**. Also **do NOT upload** synthetic `marketing/youtube_channel/shorts/ep03_phone_webcam_pc/pcdeck_ep03_phone_webcam.mp4` (same synthetic style as Ep 01's `38.3%` Stayed-to-watch).
+  - Current `recordings/2026-11-30 20-01-44.mp4` (`2m 12s`, `1280x720 60fps`) + `Recording_20261130_200106.mp4` (`2m 23s`, `1080x2400`) ONLY show QR pairing -> Google `getpcdeck.com` -> window drag -> YouTube browse (already used in Ep 02). Reusing them would clone Ep 02.
+- **Tomorrow's New Video Topics (`Dec 3+`, Do NOT Repeat Mouse/Keyboard) & Mandatory Recipe:**
+  - **Topic A (Top Search Intent):** *Send Files & PDFs Between Phone and Windows PC Over Wi-Fi (No Cable, No Cloud)* — directly matches Ep 01's winning search terms (`how to share pdf from phone to laptop`, `how to transfer data from android to pc without cable`).
+  - **Topic B (Top Pro/Engagement Hook):** *Stream PC Audio to Phone Headphones + Control From Bed (Zero Bluetooth Lag)* — hits Section 23C everyday hook + Customer A's #1 praised feature.
+  - **Topic C (`Ep 03` Real Remake):** *Use Any Phone as a Crisp 1080p Webcam & Mic for Zoom/OBS Over Wi-Fi (Free)*.
+  - **Required Raw Clips (`recordings/`, 2 min capture before rendering):** (1) `3–5s` physical handheld camera shot (hand + phone + PC screen for `0–2s` Shorts hook), (2) OBS `60 FPS` PC capture of the chosen feature's exact `2–3` steps, (3) synchronized phone screen capture.
+  - **Mandatory Edit Fix from Ep 02 Retention Curve:** Eliminate the `0:13–0:14` `-21.3 pp` outro cliff — keep live cursor/screen motion running through the final frame with a compact overlay (`"Search: PCDeck"` / `"Link in pinned comment"`), zero static white end-cards.
+- **Reddit Timing Check (`Dec 2 -> Dec 3/4`):** `r/SideProject` launched `Dec 1`; wait `48h` (`Thu Dec 3` or `Fri Dec 4`, `8:00–10:30 PM IST`) for `r/software` and `Sun Dec 6` for `r/windows`. Prefer sharp `1280x720` `pcdeck_reddit_demo_16x9.mp4` (`v.redd.it`) over `800x450` `pcdeck_reddit_demo.gif` unless a subreddit disables video uploads.
+
+
+
 
 
 
