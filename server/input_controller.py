@@ -228,7 +228,49 @@ else:
     def init_low_latency_environment():
         return False
 
-class WindowsInputController:
+class _MediaControlMixin:
+    """Shared media-key dispatch with foreground YouTube detection."""
+
+    def _is_youtube_foreground(self) -> bool:
+        """Return True if the active Windows foreground window title is a YouTube tab/app."""
+        if not _IS_WIN32 or user32 is None:
+            return False
+        try:
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return False
+            buf = ctypes.create_unicode_buffer(512)
+            length = user32.GetWindowTextW(hwnd, buf, 512)
+            if length <= 0:
+                return False
+            return "youtube" in buf.value.lower()
+        except Exception:
+            return False
+
+    def media(self, action: str):
+        """Dispatch media action (uses Shift+P/N when YouTube browser tab is focused)."""
+        act = action.lower()
+        if act == "play_pause":
+            self.key_press("play_pause")
+        elif act == "prev":
+            if self._is_youtube_foreground():
+                self.hotkey(["shift", "p"])
+            else:
+                self.key_press("prev")
+        elif act == "next":
+            if self._is_youtube_foreground():
+                self.hotkey(["shift", "n"])
+            else:
+                self.key_press("next")
+        elif act == "vol_up":
+            self.key_press("vol_up")
+        elif act == "vol_down":
+            self.key_press("vol_down")
+        elif act == "mute":
+            self.key_press("vol_mute")
+
+
+class WindowsInputController(_MediaControlMixin):
     """Ultra-fast, Jitter-Free Win32 input simulator with subpixel smoothing."""
 
     def __init__(self):
@@ -601,46 +643,7 @@ class WindowsInputController:
                     user32.SendInput(2, inputs, ctypes.sizeof(INPUT))
                     time.sleep(0.001)
 
-    def _is_youtube_foreground(self) -> bool:
-        """Return True if the active Windows foreground window title is a YouTube tab/app."""
-        if not _IS_WIN32 or user32 is None:
-            return False
-        try:
-            hwnd = user32.GetForegroundWindow()
-            if not hwnd:
-                return False
-            buf = ctypes.create_unicode_buffer(512)
-            length = user32.GetWindowTextW(hwnd, buf, 512)
-            if length <= 0:
-                return False
-            return "youtube" in buf.value.lower()
-        except Exception:
-            return False
-
-    def media(self, action: str):
-        """Dispatch media action (uses Shift+P/N when YouTube browser tab is focused)."""
-        act = action.lower()
-        if act == "play_pause":
-            self.key_press("play_pause")
-        elif act == "prev":
-            if self._is_youtube_foreground():
-                self.hotkey(["shift", "p"])
-            else:
-                self.key_press("prev")
-        elif act == "next":
-            if self._is_youtube_foreground():
-                self.hotkey(["shift", "n"])
-            else:
-                self.key_press("next")
-        elif act == "vol_up":
-            self.key_press("vol_up")
-        elif act == "vol_down":
-            self.key_press("vol_down")
-        elif act == "mute":
-            self.key_press("vol_mute")
-
-
-class LinuxInputController:
+class LinuxInputController(_MediaControlMixin):
     """Ultra-fast cross-platform input controller for Linux and macOS via pynput."""
 
     def __init__(self):
