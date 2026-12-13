@@ -1,6 +1,7 @@
 import sys
 import time
 import struct
+import threading
 from typing import List, Union, Dict
 
 _IS_WIN32 = sys.platform == "win32"
@@ -9,6 +10,19 @@ if _IS_WIN32:
     import ctypes
     import ctypes.wintypes
     user32 = ctypes.windll.user32
+    try:
+        user32.OpenInputDesktop.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
+        user32.OpenInputDesktop.restype = ctypes.wintypes.HANDLE
+        user32.SetThreadDesktop.argtypes = [ctypes.wintypes.HANDLE]
+        user32.SetThreadDesktop.restype = ctypes.wintypes.BOOL
+        user32.CloseDesktop.argtypes = [ctypes.wintypes.HANDLE]
+        user32.CloseDesktop.restype = ctypes.wintypes.BOOL
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+        user32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+    except Exception:
+        pass
 else:
     ctypes = None
     user32 = None
@@ -254,16 +268,28 @@ class WindowsInputController:
             pass
 
     def _attach_desktop(self, force: bool = False):
-        """Ensure the thread is attached to the active interactive input desktop (cached)."""
-        if self._desktop_attached and not force:
+        """Ensure the thread is attached to the active interactive input desktop (cached per-thread)."""
+        local = getattr(self, "_desktop_local", None)
+        if local is None:
+            local = threading.local()
+            self._desktop_local = local
+        if getattr(local, "attached", False) and not force:
             return
+        hdesk = None
         try:
             hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
             if hdesk:
                 user32.SetThreadDesktop(hdesk)
+                local.attached = True
                 self._desktop_attached = True
         except Exception:
             pass
+        finally:
+            if hdesk:
+                try:
+                    user32.CloseDesktop(hdesk)
+                except Exception:
+                    pass
 
     def _send_mouse(self, flags: int, dx: int = 0, dy: int = 0, data: int = 0):
         """Hardware-level SendInput mouse event."""
@@ -575,15 +601,37 @@ class WindowsInputController:
                     user32.SendInput(2, inputs, ctypes.sizeof(INPUT))
                     time.sleep(0.001)
 
+    def _is_youtube_foreground(self) -> bool:
+        """Return True if the active Windows foreground window title is a YouTube tab/app."""
+        if not _IS_WIN32 or user32 is None:
+            return False
+        try:
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return False
+            buf = ctypes.create_unicode_buffer(512)
+            length = user32.GetWindowTextW(hwnd, buf, 512)
+            if length <= 0:
+                return False
+            return "youtube" in buf.value.lower()
+        except Exception:
+            return False
+
     def media(self, action: str):
-        """Dispatch media action."""
+        """Dispatch media action (uses Shift+P/N when YouTube browser tab is focused)."""
         act = action.lower()
         if act == "play_pause":
             self.key_press("play_pause")
         elif act == "prev":
-            self.key_press("prev")
+            if self._is_youtube_foreground():
+                self.hotkey(["shift", "p"])
+            else:
+                self.key_press("prev")
         elif act == "next":
-            self.key_press("next")
+            if self._is_youtube_foreground():
+                self.hotkey(["shift", "n"])
+            else:
+                self.key_press("next")
         elif act == "vol_up":
             self.key_press("vol_up")
         elif act == "vol_down":

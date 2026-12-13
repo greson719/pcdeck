@@ -3,7 +3,7 @@
 ; Author: Greshon Parichha
 
 #define MyAppName "PCDeck"
-#define MyAppVersion "2.7.2"
+#define MyAppVersion "2.8.1"
 #define MyAppPublisher "Greshon Parichha"
 #define MyAppURL "https://getpcdeck.com"
 #define MyAppExeName "PCDeck.exe"

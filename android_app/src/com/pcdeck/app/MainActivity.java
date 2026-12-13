@@ -99,6 +99,7 @@ public class MainActivity extends Activity {
     private PermissionRequest mPendingWebPermissionRequest;
     private String mPendingMicHost = null;
     private int mPendingMicPort = 8002;
+    private volatile String mLastPairingToken = "";
     private WebAppInterface webAppInterface = null;
     private View mCustomView = null;
     private WebChromeClient.CustomViewCallback mCustomViewCallback = null;
@@ -276,16 +277,30 @@ public class MainActivity extends Activity {
                             socket.receive(recvPacket);
                             String message = new String(recvPacket.getData(), 0, recvPacket.getLength(), "UTF-8").trim();
                             if (message.startsWith("PCDECK_SERVER:") || message.startsWith("PCDECK_BEACON:")) {
-                                String[] parts = message.split(":");
-                                final String serverPort = parts.length > 1 && !parts[1].isEmpty() ? parts[1] : "8000";
-                                final String serverIp = parts.length > 3 && !parts[3].isEmpty() ? parts[3] : recvPacket.getAddress().getHostAddress();
-                                final String serverToken = parts.length > 5 ? parts[5] : "";
+                                String[] parts = message.split(":", -1);
+                                final String rawPort = parts.length > 1 && !parts[1].isEmpty() ? parts[1].trim() : "8000";
+                                final String rawIp = parts.length > 3 && !parts[3].isEmpty() ? parts[3].trim() : recvPacket.getAddress().getHostAddress();
+                                final String rawToken = parts.length > 5 ? parts[5].trim() : "";
+
+                                if (!rawIp.matches("^[A-Za-z0-9._-]+$") || !rawPort.matches("^\\d{1,5}$")) {
+                                    continue;
+                                }
+                                final String serverPort = rawPort;
+                                final String serverIp = rawIp;
+                                final String serverToken = rawToken.matches("^[A-Za-z0-9_-]{0,128}$") ? rawToken : "";
+                                if (!serverToken.isEmpty()) {
+                                    mLastPairingToken = serverToken;
+                                }
 
                                 runOnUiThread(new Runnable() {
                                     @Override
                                     public void run() {
                                         if (webView != null) {
-                                            webView.evaluateJavascript("if (window.onServerDiscovered) { window.onServerDiscovered('" + serverIp + "', '" + serverPort + "', '" + serverToken + "'); }", null);
+                                            String js = "if (window.onServerDiscovered) { window.onServerDiscovered("
+                                                + JSONObject.quote(serverIp) + ", "
+                                                + JSONObject.quote(serverPort) + ", "
+                                                + JSONObject.quote(serverToken) + "); }";
+                                            webView.evaluateJavascript(js, null);
                                         }
                                     }
                                 });
@@ -594,7 +609,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception e) {
-                return "2.8.0";
+                return "2.8.1";
             }
         }
 
@@ -832,13 +847,17 @@ public class MainActivity extends Activity {
                     OutputStream output = null;
                     try {
                         String currentUrl = apkDownloadUrl;
+                        if (currentUrl != null && currentUrl.startsWith("https://") && currentUrl.contains(":8443/")) {
+                            currentUrl = "http://" + currentUrl.substring(8).replaceFirst(":8443/", ":8000/");
+                        }
                         int redirects = 0;
                         int responseCode = -1;
                         while (redirects < 5) {
                             URL url = new URL(currentUrl);
                             connection = (HttpURLConnection) url.openConnection();
                             connection.setInstanceFollowRedirects(true);
-                            connection.setRequestProperty("User-Agent", "PCDeck-Android-App/2.8.0");
+                            connection.setRequestProperty("User-Agent", "PCDeck-Android-App/2.8.1");
+                            connection.setRequestProperty("Accept-Encoding", "identity");
                             connection.setConnectTimeout(15000);
                             connection.setReadTimeout(30000);
                             connection.connect();
@@ -883,8 +902,8 @@ public class MainActivity extends Activity {
                             apkFile.delete();
                         }
 
-                        input = connection.getInputStream();
-                        output = new FileOutputStream(apkFile);
+                        input = new java.io.BufferedInputStream(connection.getInputStream(), 32768);
+                        output = new java.io.BufferedOutputStream(new FileOutputStream(apkFile), 32768);
 
                         byte[] data = new byte[16384];
                         long total = 0;
@@ -910,6 +929,9 @@ public class MainActivity extends Activity {
                         }
 
                         output.flush();
+                        if ((fileLength > 0 && total < fileLength) || total < 100000) {
+                            throw new java.io.IOException("Incomplete APK download (" + total + " of " + fileLength + " bytes)");
+                        }
 
                         runOnUiThread(new Runnable() {
                             @Override
@@ -1175,16 +1197,21 @@ public class MainActivity extends Activity {
                                             output = new java.io.BufferedOutputStream(new FileOutputStream(targetFile, total > 0), 131072);
                                         } else if (insertedUri != null) {
                                             if (total > 0) {
+                                                ParcelFileDescriptor pfd = null;
                                                 try {
-                                                    ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(insertedUri, "rw");
+                                                    pfd = getContentResolver().openFileDescriptor(insertedUri, "rw");
                                                     if (pfd != null) {
-                                                        FileOutputStream fos = new FileOutputStream(pfd.getFileDescriptor());
-                                                        fos.getChannel().position(total);
-                                                        output = new java.io.BufferedOutputStream(fos, 131072);
+                                                        ParcelFileDescriptor.AutoCloseOutputStream acos = new ParcelFileDescriptor.AutoCloseOutputStream(pfd);
+                                                        pfd = null; // Owned and closed by AutoCloseOutputStream
+                                                        acos.getChannel().position(total);
+                                                        output = new java.io.BufferedOutputStream(acos, 131072);
                                                     } else {
                                                         output = new java.io.BufferedOutputStream(getContentResolver().openOutputStream(insertedUri, "wa"), 131072);
                                                     }
                                                 } catch (Exception eAppend) {
+                                                    if (pfd != null) {
+                                                        try { pfd.close(); } catch (Exception ignored) {}
+                                                    }
                                                     output = new java.io.BufferedOutputStream(getContentResolver().openOutputStream(insertedUri, "wa"), 131072);
                                                 }
                                             } else {
@@ -1333,7 +1360,7 @@ public class MainActivity extends Activity {
                                 public void run() {
                                     Toast.makeText(MainActivity.this, "Saved to Downloads/PCDeck/" + fileName + " (Verified)", Toast.LENGTH_SHORT).show();
                                     if (webView != null) {
-                                        webView.evaluateJavascript("if(window.onNativeDownloadComplete) window.onNativeDownloadComplete('" + fileName.replace("'", "\\'") + "', " + verified + ");", null);
+                                        webView.evaluateJavascript("if(window.onNativeDownloadComplete) window.onNativeDownloadComplete(" + JSONObject.quote(fileName) + ", " + verified + ");", null);
                                     }
                                 }
                             });
@@ -1354,7 +1381,8 @@ public class MainActivity extends Activity {
                                 public void run() {
                                     Toast.makeText(MainActivity.this, "Download error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                                     if (webView != null) {
-                                        webView.evaluateJavascript("if(window.onNativeDownloadError) window.onNativeDownloadError('" + (e.getMessage() != null ? e.getMessage().replace("'", "\\'") : "Download error") + "');", null);
+                                        String errMsg = e.getMessage() != null ? e.getMessage() : "Download error";
+                                        webView.evaluateJavascript("if(window.onNativeDownloadError) window.onNativeDownloadError(" + JSONObject.quote(errMsg) + ");", null);
                                     }
                                 }
                             });
@@ -1828,12 +1856,15 @@ public class MainActivity extends Activity {
                     HttpURLConnection conn = null;
                     InputStream inputStream = null;
                     OutputStream outputStream = null;
+                    Uri resolvedResumeUri = null;
+                    File resolvedResumeFile = null;
                     String fileName = "";
                     try {
                         long totalBytes = 0;
 
                         if (filePath.startsWith("content://")) {
                             Uri uri = Uri.parse(filePath);
+                            resolvedResumeUri = uri;
                             try {
                                 Intent curIntent = getIntent();
                                 if (curIntent != null && (curIntent.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
@@ -1889,6 +1920,7 @@ public class MainActivity extends Activity {
                             if (file.exists() && file.isFile()) {
                                 try {
                                     inputStream = new FileInputStream(file);
+                                    resolvedResumeFile = file;
                                     totalBytes = file.length();
                                     fileName = file.getName();
                                 } catch (Exception ignored) {}
@@ -1898,6 +1930,7 @@ public class MainActivity extends Activity {
                                 try {
                                     Uri fileUri = Uri.fromFile(file);
                                     inputStream = getContentResolver().openInputStream(fileUri);
+                                    if (inputStream != null) resolvedResumeUri = fileUri;
                                     if (file.exists()) {
                                         if (totalBytes <= 0) totalBytes = file.length();
                                         if (fileName == null || fileName.isEmpty()) fileName = file.getName();
@@ -1919,6 +1952,7 @@ public class MainActivity extends Activity {
                                         if (sizeCol >= 0 && totalBytes <= 0) totalBytes = c.getLong(sizeCol);
                                         Uri contentUri = ContentUris.withAppendedId(mediaUri, id);
                                         inputStream = getContentResolver().openInputStream(contentUri);
+                                        if (inputStream != null) resolvedResumeUri = contentUri;
                                     }
                                 } catch (Exception ignored) {}
                                 finally {
@@ -1943,7 +1977,7 @@ public class MainActivity extends Activity {
                                 public void run() {
                                     Toast.makeText(MainActivity.this, "Cannot access file on phone: " + errName, Toast.LENGTH_SHORT).show();
                                     if (webView != null) {
-                                        webView.evaluateJavascript("if(window.onPhoneUploadError) window.onPhoneUploadError('" + filePath.replace("'", "\\'") + "', 'Access denied');", null);
+                                        webView.evaluateJavascript("if(window.onPhoneUploadError) window.onPhoneUploadError(" + JSONObject.quote(filePath != null ? filePath : "") + ", 'Access denied');", null);
                                     }
                                 }
                             });
@@ -1975,6 +2009,9 @@ public class MainActivity extends Activity {
                                 }
                                 URL vUrl = new URL(verifyUrl);
                                 HttpURLConnection vConn = (HttpURLConnection) vUrl.openConnection();
+                                if (mLastPairingToken != null && !mLastPairingToken.isEmpty()) {
+                                    vConn.setRequestProperty("X-PCDeck-Token", mLastPairingToken);
+                                }
                                 vConn.setConnectTimeout(800);
                                 vConn.setReadTimeout(800);
                                 if (vConn.getResponseCode() == 200) {
@@ -1988,9 +2025,32 @@ public class MainActivity extends Activity {
                                         long remoteSize = statObj.optLong("size", 0);
                                         if (remoteSize > 0 && remoteSize < finalTotalBytes) {
                                             resumeOffset = remoteSize;
-                                            long skipped = inputStream.skip(resumeOffset);
-                                            if (skipped != resumeOffset) {
-                                                resumeOffset = 0; // fallback to clean upload if skip failed
+                                            long remaining = resumeOffset;
+                                            while (remaining > 0) {
+                                                long s = inputStream.skip(remaining);
+                                                if (s > 0) {
+                                                    remaining -= s;
+                                                } else {
+                                                    int b = inputStream.read();
+                                                    if (b < 0) break;
+                                                    remaining--;
+                                                }
+                                            }
+                                            if (remaining != 0) {
+                                                resumeOffset = 0; // Reopen fresh stream instead of uploading from wrong offset
+                                                try { inputStream.close(); } catch (Exception ignored) {}
+                                                inputStream = null;
+                                                if (resolvedResumeFile != null && resolvedResumeFile.exists()) {
+                                                    inputStream = new java.io.BufferedInputStream(new FileInputStream(resolvedResumeFile), 131072);
+                                                } else if (resolvedResumeUri != null) {
+                                                    InputStream fresh = getContentResolver().openInputStream(resolvedResumeUri);
+                                                    if (fresh != null) {
+                                                        inputStream = new java.io.BufferedInputStream(fresh, 131072);
+                                                    }
+                                                }
+                                                if (inputStream == null) {
+                                                    throw new java.io.IOException("Unable to rewind upload stream after skip mismatch");
+                                                }
                                             }
                                         }
                                     }
@@ -2040,6 +2100,9 @@ public class MainActivity extends Activity {
                             conn.setRequestProperty("X-File-Size", String.valueOf(finalTotalBytes));
                         }
                         conn.setRequestProperty("User-Agent", "PCDeckPro/2.1");
+                        if (mLastPairingToken != null && !mLastPairingToken.isEmpty()) {
+                            conn.setRequestProperty("X-PCDeck-Token", mLastPairingToken);
+                        }
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(30000); // 30s timeout preventing indefinite hangs
 
@@ -2052,7 +2115,7 @@ public class MainActivity extends Activity {
                             public void run() {
                                 if (webView != null) {
                                     int startPercent = finalTotalBytes > 0 ? (int)((initOffset * 100) / finalTotalBytes) : 0;
-                                    webView.evaluateJavascript("if(window.onPhoneUploadProgress) window.onPhoneUploadProgress(" + startPercent + ", " + initOffset + ", " + finalTotalBytes + ", '" + finalFileName.replace("'", "\\'") + "');", null);
+                                    webView.evaluateJavascript("if(window.onPhoneUploadProgress) window.onPhoneUploadProgress(" + startPercent + ", " + initOffset + ", " + finalTotalBytes + ", " + JSONObject.quote(finalFileName) + ");", null);
                                 }
                             }
                         });
@@ -2095,7 +2158,7 @@ public class MainActivity extends Activity {
                                     @Override
                                     public void run() {
                                         if (webView != null) {
-                                            webView.evaluateJavascript("if(window.onPhoneUploadProgress) window.onPhoneUploadProgress(" + percent + ", " + loaded + ", " + finalTotalBytes + ", '" + finalFileName.replace("'", "\\'") + "');", null);
+                                            webView.evaluateJavascript("if(window.onPhoneUploadProgress) window.onPhoneUploadProgress(" + percent + ", " + loaded + ", " + finalTotalBytes + ", " + JSONObject.quote(finalFileName) + ");", null);
                                         }
                                     }
                                 });
@@ -2154,25 +2217,26 @@ public class MainActivity extends Activity {
                                     updateTransferNotification("✅ Upload Verified & Complete", "Saved " + finalFileName + " (" + formatSize(finalTotalBytes) + ") to PC", 100, false);
                                     Toast.makeText(MainActivity.this, "Uploaded " + finalFileName + (verified ? " (Verified)" : ""), Toast.LENGTH_SHORT).show();
                                     if (webView != null) {
-                                        webView.evaluateJavascript("if(window.onPhoneUploadComplete) window.onPhoneUploadComplete('" + finalFileName.replace("'", "\\'") + "', " + verified + ");", null);
+                                        webView.evaluateJavascript("if(window.onPhoneUploadComplete) window.onPhoneUploadComplete(" + JSONObject.quote(finalFileName) + ", " + verified + ");", null);
                                     }
                                 } else {
                                     updateTransferNotification("❌ Upload Failed", "HTTP " + responseCode + " on " + finalFileName, 0, false);
                                     Toast.makeText(MainActivity.this, "Upload failed (HTTP " + responseCode + ")", Toast.LENGTH_SHORT).show();
                                     if (webView != null) {
-                                        webView.evaluateJavascript("if(window.onPhoneUploadError) window.onPhoneUploadError('" + finalFileName.replace("'", "\\'") + "', 'HTTP " + responseCode + "');", null);
+                                        webView.evaluateJavascript("if(window.onPhoneUploadError) window.onPhoneUploadError(" + JSONObject.quote(finalFileName) + ", 'HTTP " + responseCode + "');", null);
                                     }
                                 }
                             }
                         });
                     } catch (final Exception e) {
-                        updateTransferNotification("❌ Upload Failed", "Error on " + fileName + ": " + e.getMessage(), 0, false);
+                        final String errMsg = e.getMessage() != null ? e.getMessage() : "Upload error";
+                        updateTransferNotification("❌ Upload Failed", "Error on " + fileName + ": " + errMsg, 0, false);
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                Toast.makeText(MainActivity.this, "Upload error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                                Toast.makeText(MainActivity.this, "Upload error: " + errMsg, Toast.LENGTH_SHORT).show();
                                 if (webView != null) {
-                                    webView.evaluateJavascript("if(window.onPhoneUploadError) window.onPhoneUploadError('" + filePath.replace("'", "\\'") + "', '" + e.getMessage().replace("'", "\\'") + "');", null);
+                                    webView.evaluateJavascript("if(window.onPhoneUploadError) window.onPhoneUploadError(" + JSONObject.quote(filePath != null ? filePath : "") + ", " + JSONObject.quote(errMsg) + ");", null);
                                 }
                             }
                         });
@@ -2580,13 +2644,19 @@ public class MainActivity extends Activity {
             }
         }
 
-        private boolean mNativeAudioActive = false;
+        private volatile boolean mNativeAudioActive = false;
         private Thread mNativeAudioThread = null;
-        private AudioTrack mNativeAudioTrack = null;
+        private volatile AudioTrack mNativeAudioTrack = null;
+        private volatile java.net.Socket mNativeAudioSocket = null;
+        private final Object mNativeAudioLock = new Object();
 
         @JavascriptInterface
         public boolean startNativeAudioStream(final String host, final int port) {
             if (mNativeAudioActive) return true;
+            Thread oldThread = mNativeAudioThread;
+            if (oldThread != null && oldThread.isAlive()) {
+                stopNativeAudioStream();
+            }
             mNativeAudioActive = true;
 
             mNativeAudioThread = new Thread(new Runnable() {
@@ -2594,6 +2664,7 @@ public class MainActivity extends Activity {
                 public void run() {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
                     java.net.Socket sock = null;
+                    AudioTrack localTrack = null;
                     try {
                         final int targetPort = (port > 0) ? port : 8003;
                         String cleanHost = (host != null) ? host.trim() : "";
@@ -2613,6 +2684,12 @@ public class MainActivity extends Activity {
                         }
 
                         sock = new java.net.Socket();
+                        synchronized (mNativeAudioLock) {
+                            if (!mNativeAudioActive) {
+                                return;
+                            }
+                            mNativeAudioSocket = sock;
+                        }
                         sock.connect(new java.net.InetSocketAddress(cleanHost, targetPort), 3000);
                         sock.setTcpNoDelay(true);
                         sock.setReceiveBufferSize(65536);
@@ -2624,7 +2701,7 @@ public class MainActivity extends Activity {
                         final int bufSize = Math.max(minBufSize * 3, 16384);
 
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            mNativeAudioTrack = new AudioTrack.Builder()
+                            localTrack = new AudioTrack.Builder()
                                 .setAudioAttributes(new AudioAttributes.Builder()
                                     .setUsage(AudioAttributes.USAGE_GAME)
                                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -2638,7 +2715,7 @@ public class MainActivity extends Activity {
                                 .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                                 .build();
                         } else {
-                            mNativeAudioTrack = new AudioTrack(
+                            localTrack = new AudioTrack(
                                 AudioManager.STREAM_MUSIC,
                                 sampleRate,
                                 channelConfig,
@@ -2646,6 +2723,12 @@ public class MainActivity extends Activity {
                                 bufSize,
                                 AudioTrack.MODE_STREAM
                             );
+                        }
+                        synchronized (mNativeAudioLock) {
+                            if (!mNativeAudioActive) {
+                                return;
+                            }
+                            mNativeAudioTrack = localTrack;
                         }
 
                         java.io.InputStream in = sock.getInputStream();
@@ -2657,14 +2740,14 @@ public class MainActivity extends Activity {
                         while (mNativeAudioActive && prebuffered < prebufferTarget && !Thread.currentThread().isInterrupted()) {
                             int r = in.read(chunk, 0, Math.min(chunk.length, prebufferTarget - prebuffered));
                             if (r < 0) break;
-                            if (r > 0 && mNativeAudioTrack != null) {
-                                mNativeAudioTrack.write(chunk, 0, r);
+                            if (r > 0 && mNativeAudioActive) {
+                                localTrack.write(chunk, 0, r);
                                 prebuffered += r;
                             }
                         }
 
-                        if (mNativeAudioTrack != null && mNativeAudioTrack.getState() == AudioTrack.STATE_INITIALIZED) {
-                            mNativeAudioTrack.play();
+                        if (mNativeAudioActive && localTrack.getState() == AudioTrack.STATE_INITIALIZED) {
+                            localTrack.play();
                         }
                         android.util.Log.d("PCDeck-Audio", "Native AudioTrack active on " + cleanHost + ":" + targetPort);
 
@@ -2672,8 +2755,8 @@ public class MainActivity extends Activity {
                         while (mNativeAudioActive && !Thread.currentThread().isInterrupted()) {
                             int read = in.read(chunk, 0, chunk.length);
                             if (read < 0) break;
-                            if (read > 0 && mNativeAudioTrack != null) {
-                                mNativeAudioTrack.write(chunk, 0, read);
+                            if (read > 0 && mNativeAudioActive) {
+                                localTrack.write(chunk, 0, read);
 
                                 // Throttle VU meter updates to ~20 FPS (~50ms) to keep UI thread perfectly smooth
                                 if (++audioVuSkip >= 5) {
@@ -2707,12 +2790,23 @@ public class MainActivity extends Activity {
                                 }
                             }
                         });
-                        if (mNativeAudioTrack != null) {
+                        synchronized (mNativeAudioLock) {
+                            if (mNativeAudioTrack == localTrack) {
+                                mNativeAudioTrack = null;
+                            }
+                            if (mNativeAudioSocket == sock) {
+                                mNativeAudioSocket = null;
+                            }
+                        }
+                        if (localTrack != null) {
                             try {
-                                mNativeAudioTrack.stop();
-                                mNativeAudioTrack.release();
+                                if (localTrack.getState() == AudioTrack.STATE_INITIALIZED) {
+                                    localTrack.stop();
+                                }
                             } catch (Exception ignored) {}
-                            mNativeAudioTrack = null;
+                            try {
+                                localTrack.release();
+                            } catch (Exception ignored) {}
                         }
                         if (sock != null) {
                             try { sock.close(); } catch (Exception ignored) {}
@@ -2737,16 +2831,31 @@ public class MainActivity extends Activity {
                     }
                 }
             });
-            if (mNativeAudioTrack != null) {
-                try {
-                    mNativeAudioTrack.stop();
-                    mNativeAudioTrack.release();
-                } catch (Exception ignored) {}
-                mNativeAudioTrack = null;
-            }
-            if (mNativeAudioThread != null) {
-                try { mNativeAudioThread.interrupt(); } catch (Exception ignored) {}
+            java.net.Socket sockToClose;
+            AudioTrack trackToStop;
+            Thread threadToJoin;
+            synchronized (mNativeAudioLock) {
+                sockToClose = mNativeAudioSocket;
+                mNativeAudioSocket = null;
+                trackToStop = mNativeAudioTrack;
+                threadToJoin = mNativeAudioThread;
                 mNativeAudioThread = null;
+            }
+            if (sockToClose != null) {
+                try { sockToClose.close(); } catch (Exception ignored) {}
+            }
+            if (trackToStop != null) {
+                try {
+                    if (trackToStop.getState() == AudioTrack.STATE_INITIALIZED) {
+                        trackToStop.stop();
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (threadToJoin != null) {
+                try { threadToJoin.interrupt(); } catch (Exception ignored) {}
+                if (threadToJoin != Thread.currentThread()) {
+                    try { threadToJoin.join(350); } catch (InterruptedException ignored) {}
+                }
             }
         }
     }
@@ -2837,7 +2946,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         if (webView != null) {
-                            webView.evaluateJavascript("if (window.parseQrAndConnect) { window.parseQrAndConnect('" + payload.replace("'", "\\'") + "'); }", null);
+                            webView.evaluateJavascript("if (window.parseQrAndConnect) { window.parseQrAndConnect(" + JSONObject.quote(payload) + "); }", null);
                         }
                     }
                 });
@@ -3015,8 +3124,8 @@ public class MainActivity extends Activity {
                 }
                 String host = uri.getHost();
                 if (host != null) {
-                    host = host.toLowerCase();
-                    if (host.contains("reddit.com") || host.contains("github.com") || host.contains("google.com") || host.contains("vercel.app") || (!host.equals("localhost") && !host.equals("127.0.0.1") && !host.startsWith("192.168.") && !host.startsWith("10.") && !host.endsWith(".local") && !host.startsWith("172."))) {
+                    host = host.toLowerCase(java.util.Locale.US);
+                    if (host.contains("reddit.com") || host.contains("github.com") || host.contains("google.com") || host.contains("vercel.app") || !isLocalOrLanHost(host)) {
                         try {
                             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
                             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -3339,6 +3448,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static boolean isLocalOrLanHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        String h = host.toLowerCase(java.util.Locale.US);
+        if ("localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h) || h.endsWith(".local")) {
+            return true;
+        }
+        return h.matches("^(127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3})$");
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
@@ -3353,6 +3471,33 @@ public class MainActivity extends Activity {
                 mSensorManager.unregisterListener(mSensorListener);
             } catch (Exception ignored) {}
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        mNativeGyroActive = false;
+        if (webAppInterface != null) {
+            try { webAppInterface.stopNativeAudioStream(); } catch (Exception ignored) {}
+            try { webAppInterface.stopNativeMic(); } catch (Exception ignored) {}
+        }
+        if (mSensorManager != null && mSensorListener != null) {
+            try { mSensorManager.unregisterListener(mSensorListener); } catch (Exception ignored) {}
+        }
+        releaseStreamingWifiLock();
+        releaseTransferLocks();
+        if (mPendingWebPermissionRequest != null) {
+            try { mPendingWebPermissionRequest.deny(); } catch (Exception ignored) {}
+            mPendingWebPermissionRequest = null;
+        }
+        if (webView != null) {
+            try {
+                webView.stopLoading();
+                webView.removeJavascriptInterface("AndroidApp");
+                webView.destroy();
+            } catch (Exception ignored) {}
+            webView = null;
+        }
+        super.onDestroy();
     }
 
     @Override

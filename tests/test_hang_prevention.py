@@ -10,6 +10,7 @@ Validates:
 
 import sys
 import time
+from pathlib import Path
 import pytest
 import tkinter as tk
 import threading
@@ -189,3 +190,81 @@ def test_restart_server_does_not_sleep_on_ui_thread(shared_tk_root, monkeypatch)
     assert sleep_calls == [], f"restart_server blocked UI thread with time.sleep: {sleep_calls}"
     assert any(ms >= 200 for ms in scheduled)
     app.quit_application()
+
+
+def test_audio_broadcast_does_not_block_on_slow_tcp_client():
+    """Verify WASAPI _broadcast_chunk offloads TCP sendall off the callback thread."""
+    from server.audio_streamer import AudioStreamer
+
+    streamer = AudioStreamer()
+
+    class SlowSocket:
+        def __init__(self):
+            self.sent = 0
+            self.closed = False
+
+        def sendall(self, data):
+            time.sleep(0.2)
+            self.sent += len(data)
+
+        def close(self):
+            self.closed = True
+
+    sock = SlowSocket()
+    with streamer._tcp_lock:
+        streamer._tcp_clients.add(sock)
+
+    t0 = time.perf_counter()
+    for i in range(40):
+        streamer._broadcast_chunk(b"\x01\x02" * 256)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    streamer.stop_tcp_server()
+
+    assert elapsed_ms < 100.0, f"_broadcast_chunk blocked WASAPI thread for {elapsed_ms:.1f}ms"
+    assert sock.closed is True
+
+
+def test_is_mic_driver_installed_skips_portaudio_reinit_when_stream_active(monkeypatch):
+    """Verify is_mic_driver_installed never calls sd._terminate while MicrophoneSink is active."""
+    import server.audio_streamer as audio_mod
+
+    monkeypatch.setattr(audio_mod, "_HAS_SOUNDDEVICE", True)
+    monkeypatch.setattr(audio_mod.mic_sink, "is_active", True)
+
+    class FakeSD:
+        @staticmethod
+        def _terminate():
+            raise AssertionError("sd._terminate() must not run while MicrophoneSink is active")
+
+        @staticmethod
+        def _initialize():
+            raise AssertionError("sd._initialize() must not run while MicrophoneSink is active")
+
+        @staticmethod
+        def query_devices():
+            return [{"name": "CABLE Input (VB-Audio Virtual Cable)"}]
+
+    monkeypatch.setattr(audio_mod, "sd", FakeSD(), raising=False)
+    # Bypass Windows registry/powershell fast-path if non-Windows or ensure sounddevice path works
+    import sys
+    if sys.platform == "win32":
+        import subprocess
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, "", ""))
+    assert audio_mod.is_mic_driver_installed() is True
+
+
+def test_crash_proofing_invariants_across_server_and_android():
+    """Verify shell=True removal, safe URL filtering, and Android resource/lifecycle fixes."""
+    root = Path(__file__).resolve().parent.parent
+    assert gui.open_url_in_browser("javascript:alert(1)") is False
+    assert gui.open_url_in_browser("cmd://evil") is False
+
+    for py_path in (root / "server" / "gui.py", root / "server" / "main.py"):
+        src = py_path.read_text(encoding="utf-8")
+        assert "shell=True" not in src, f"Unexpected shell=True in {py_path}"
+
+    java_src = (root / "android_app" / "src" / "com" / "pcdeck" / "app" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "AutoCloseOutputStream" in java_src
+    assert "private volatile boolean mNativeAudioActive" in java_src
+    assert "protected void onDestroy()" in java_src
+    assert r"172\.(1[6-9]|2\d|3[0-1])" in java_src or "172\\\\.(1[6-9]|2\\\\d|3[0-1])" in java_src

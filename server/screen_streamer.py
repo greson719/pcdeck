@@ -252,6 +252,7 @@ class ScreenStreamer:
                 self._active_viewers = max(0, self._active_viewers - 1)
             active = len(self._connected_client_ids - self._paused_client_ids) if self._connected_client_ids else self._active_viewers
             if active <= 0:
+                self._latest_jpeg = None
                 self._wake_event.clear()
 
     def resume_consumer(self, client_id: Optional[Any] = None):
@@ -357,78 +358,108 @@ class ScreenStreamer:
             _attach_desktop()
             w = user32.GetSystemMetrics(0) if user32 else 1920
             h = user32.GetSystemMetrics(1) if user32 else 1080
+            if w <= 0 or h <= 0:
+                return b"", 0, 0
             target_w = (int(w * scale) // 2) * 2 if 0.1 < scale < 0.99 else (w // 2) * 2
             target_h = (int(h * scale) // 2) * 2 if 0.1 < scale < 0.99 else (h // 2) * 2
+            if target_w <= 0 or target_h <= 0:
+                return b"", 0, 0
 
-            hdc_screen = user32.GetDC(None)
-            hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
-            hbm = gdi32.CreateCompatibleBitmap(hdc_screen, target_w, target_h)
-            old_bm = gdi32.SelectObject(hdc_mem, hbm)
-            gdi32.SetStretchBltMode(hdc_mem, 3) # COLORONCOLOR
-
-            # Direct hardware Blit / StretchBlt with pure SRCCOPY (sub-1ms, zero DWM flush stall)
-            rop = 0x00CC0020
-            if target_w != w or target_h != h:
-                res = gdi32.StretchBlt(hdc_mem, 0, 0, target_w, target_h, hdc_screen, 0, 0, w, h, rop)
-            else:
-                res = gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, rop)
-
-            # Draw cursor into stream image
+            hdc_screen = None
+            hdc_mem = None
+            hbm = None
+            old_bm = None
             try:
-                ci = CURSORINFO()
-                ci.cbSize = sizeof(CURSORINFO)
-                if user32.GetCursorInfo(byref(ci)) and (ci.flags & 1) and ci.hCursor:
-                    ii = ICONINFO()
-                    if user32.GetIconInfo(ci.hCursor, byref(ii)):
-                        cx = ci.ptScreenPos.x - ii.xHotspot
-                        cy = ci.ptScreenPos.y - ii.yHotspot
-                        if target_w != w:
-                            cx = int(cx * (target_w / w))
-                            cy = int(cy * (target_h / h))
-                        user32.DrawIconEx(hdc_mem, cx, cy, ci.hCursor, 0, 0, 0, None, 3)
-                        if ii.hbmMask:
-                            gdi32.DeleteObject(ii.hbmMask)
-                        if ii.hbmColor:
-                            gdi32.DeleteObject(ii.hbmColor)
-            except Exception:
-                pass
+                hdc_screen = user32.GetDC(None)
+                if not hdc_screen:
+                    return b"", 0, 0
+                hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
+                if not hdc_mem:
+                    return b"", 0, 0
+                hbm = gdi32.CreateCompatibleBitmap(hdc_screen, target_w, target_h)
+                if not hbm:
+                    return b"", 0, 0
+                old_bm = gdi32.SelectObject(hdc_mem, hbm)
+                gdi32.SetStretchBltMode(hdc_mem, 3)  # COLORONCOLOR
 
-            bmi = BITMAPINFOHEADER()
-            bmi.biSize = sizeof(BITMAPINFOHEADER)
-            bmi.biWidth = target_w
-            bmi.biHeight = -target_h  # top-down DIB
-            bmi.biPlanes = 1
-            bmi.biBitCount = 32
-            bmi.biCompression = 0
+                # Direct hardware Blit / StretchBlt with pure SRCCOPY (sub-1ms, zero DWM flush stall)
+                rop = 0x00CC0020
+                if target_w != w or target_h != h:
+                    gdi32.StretchBlt(hdc_mem, 0, 0, target_w, target_h, hdc_screen, 0, 0, w, h, rop)
+                else:
+                    gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, rop)
 
-            buf = (ctypes.c_char * (target_w * target_h * 4))()
-            gdi32.GetDIBits(hdc_mem, hbm, 0, target_h, buf, byref(bmi), 0)
+                # Draw cursor into stream image
+                try:
+                    ci = CURSORINFO()
+                    ci.cbSize = sizeof(CURSORINFO)
+                    if user32.GetCursorInfo(byref(ci)) and (ci.flags & 1) and ci.hCursor:
+                        ii = ICONINFO()
+                        if user32.GetIconInfo(ci.hCursor, byref(ii)):
+                            cx = ci.ptScreenPos.x - ii.xHotspot
+                            cy = ci.ptScreenPos.y - ii.yHotspot
+                            if target_w != w:
+                                cx = int(cx * (target_w / w))
+                                cy = int(cy * (target_h / h))
+                            user32.DrawIconEx(hdc_mem, cx, cy, ci.hCursor, 0, 0, 0, None, 3)
+                            if ii.hbmMask:
+                                gdi32.DeleteObject(ii.hbmMask)
+                            if ii.hbmColor:
+                                gdi32.DeleteObject(ii.hbmColor)
+                except Exception:
+                    pass
 
-            gdi32.SelectObject(hdc_mem, old_bm)
-            gdi32.DeleteObject(hbm)
-            gdi32.DeleteDC(hdc_mem)
-            user32.ReleaseDC(None, hdc_screen)
+                bmi = BITMAPINFOHEADER()
+                bmi.biSize = sizeof(BITMAPINFOHEADER)
+                bmi.biWidth = target_w
+                bmi.biHeight = -target_h  # top-down DIB
+                bmi.biPlanes = 1
+                bmi.biBitCount = 32
+                bmi.biCompression = 0
 
-            jpeg = encode_frame_to_jpeg(buf, target_w, target_h, quality)
-            return jpeg, w, h
+                buf = (ctypes.c_char * (target_w * target_h * 4))()
+                gdi32.GetDIBits(hdc_mem, hbm, 0, target_h, buf, byref(bmi), 0)
+                jpeg = encode_frame_to_jpeg(buf, target_w, target_h, quality)
+                return jpeg, w, h
+            finally:
+                try:
+                    if hdc_mem and old_bm:
+                        gdi32.SelectObject(hdc_mem, old_bm)
+                except Exception:
+                    pass
+                try:
+                    if hbm:
+                        gdi32.DeleteObject(hbm)
+                except Exception:
+                    pass
+                try:
+                    if hdc_mem:
+                        gdi32.DeleteDC(hdc_mem)
+                except Exception:
+                    pass
+                try:
+                    if hdc_screen:
+                        user32.ReleaseDC(None, hdc_screen)
+                except Exception:
+                    pass
         else:
             import mss
-            sct = mss.mss()
-            mon = sct.monitors[min(self._monitor_idx, len(sct.monitors) - 1)]
-            shot = sct.grab(mon)
-            orig_w, orig_h = shot.size
-            target_w = int(orig_w * scale) if 0.1 < scale < 0.99 else orig_w
-            target_h = int(orig_h * scale) if 0.1 < scale < 0.99 else orig_h
+            with mss.mss() as sct:
+                mon = sct.monitors[min(self._monitor_idx, len(sct.monitors) - 1)]
+                shot = sct.grab(mon)
+                orig_w, orig_h = shot.size
+                target_w = int(orig_w * scale) if 0.1 < scale < 0.99 else orig_w
+                target_h = int(orig_h * scale) if 0.1 < scale < 0.99 else orig_h
 
-            if target_w != orig_w or target_h != orig_h:
-                img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-                img = img.resize((target_w, target_h), Image.Resampling.BILINEAR)
-                buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=quality, subsampling=1, optimize=False)
-                return buf.getvalue(), orig_w, orig_h
-            else:
-                jpeg = encode_frame_to_jpeg(shot.raw, orig_w, orig_h, quality)
-                return jpeg, orig_w, orig_h
+                if target_w != orig_w or target_h != orig_h:
+                    img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+                    img = img.resize((target_w, target_h), Image.Resampling.BILINEAR)
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=quality, subsampling=1, optimize=False)
+                    return buf.getvalue(), orig_w, orig_h
+                else:
+                    jpeg = encode_frame_to_jpeg(shot.raw, orig_w, orig_h, quality)
+                    return jpeg, orig_w, orig_h
 
     def _capture_loop(self, generation: int):
         """High-speed desktop capture loop with zero frame stalls."""
@@ -439,7 +470,6 @@ class ScreenStreamer:
 
     def _capture_loop_win32(self, generation: int):
         _attach_desktop()
-        hdc_screen = None
         hdc_mem = None
         hbm = None
         old_bm = None
@@ -453,8 +483,10 @@ class ScreenStreamer:
 
         try:
             while self.running and self._generation == generation:
-                has_active = (len(self._connected_client_ids - self._paused_client_ids) > 0) if self._connected_client_ids else (self._active_viewers > 0)
-                if not has_active and self._consumers > 0:
+                with self._lock:
+                    has_active = (len(self._connected_client_ids - self._paused_client_ids) > 0) if self._connected_client_ids else (self._active_viewers > 0)
+                    consumers = self._consumers
+                if not has_active and consumers > 0:
                     # Viewers connected but screen tab paused -> sleep completely until resumed
                     self._wake_event.wait(timeout=0.5)
                     continue
@@ -463,8 +495,14 @@ class ScreenStreamer:
                 try:
                     w = user32.GetSystemMetrics(0) if user32 else 1920
                     h = user32.GetSystemMetrics(1) if user32 else 1080
+                    if w <= 0 or h <= 0:
+                        time.sleep(0.1)
+                        continue
                     target_w = (int(w * self.scale) // 2) * 2 if 0.1 < self.scale < 0.99 else (w // 2) * 2
                     target_h = (int(h * self.scale) // 2) * 2 if 0.1 < self.scale < 0.99 else (h // 2) * 2
+                    if target_w <= 0 or target_h <= 0:
+                        time.sleep(0.1)
+                        continue
 
                     if w != cur_w or h != cur_h or target_w != cur_target_w or target_h != cur_target_h or hdc_mem is None:
                         # Re-allocate GDI surfaces on resolution change
@@ -473,16 +511,21 @@ class ScreenStreamer:
                                 gdi32.SelectObject(hdc_mem, old_bm)
                                 gdi32.DeleteObject(hbm)
                                 gdi32.DeleteDC(hdc_mem)
-                                user32.ReleaseDC(None, hdc_screen)
                             except Exception:
                                 pass
 
                         cur_w, cur_h = w, h
                         cur_target_w, cur_target_h = target_w, target_h
                         self._width, self._height = w, h
-                        hdc_screen = user32.GetDC(None)
-                        hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
-                        hbm = gdi32.CreateCompatibleBitmap(hdc_screen, target_w, target_h)
+                        hdc_tmp = user32.GetDC(None)
+                        if not hdc_tmp:
+                            time.sleep(0.03)
+                            continue
+                        try:
+                            hdc_mem = gdi32.CreateCompatibleDC(hdc_tmp)
+                            hbm = gdi32.CreateCompatibleBitmap(hdc_tmp, target_w, target_h)
+                        finally:
+                            user32.ReleaseDC(None, hdc_tmp)
                         old_bm = gdi32.SelectObject(hdc_mem, hbm)
                         # COLORONCOLOR (3) provides instant hardware blitting with zero CPU dithering penalty
                         gdi32.SetStretchBltMode(hdc_mem, 3)
@@ -497,12 +540,18 @@ class ScreenStreamer:
                         buf = (ctypes.c_char * (target_w * target_h * 4))()
                         last_frame_crc = None
 
-                    # Blit/Stretch desktop directly to target memory DC using hardware SRCCOPY (sub-1ms)
+                    # Acquire fresh desktop DC per frame so sleep/DWM/fullscreen transitions never serve a frozen surface
                     rop = 0x00CC0020
-                    if target_w != w or target_h != h:
-                        res = gdi32.StretchBlt(hdc_mem, 0, 0, target_w, target_h, hdc_screen, 0, 0, w, h, rop)
-                    else:
-                        res = gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, rop)
+                    res = 0
+                    hdc_frame = user32.GetDC(None)
+                    if hdc_frame:
+                        try:
+                            if target_w != w or target_h != h:
+                                res = gdi32.StretchBlt(hdc_mem, 0, 0, target_w, target_h, hdc_frame, 0, 0, w, h, rop)
+                            else:
+                                res = gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_frame, 0, 0, rop)
+                        finally:
+                            user32.ReleaseDC(None, hdc_frame)
 
                     if not res:
                         # Desktop switched or DC invalidated (e.g. UAC or screen lock) -> re-attach & re-init DC
@@ -512,7 +561,6 @@ class ScreenStreamer:
                                 gdi32.SelectObject(hdc_mem, old_bm)
                                 gdi32.DeleteObject(hbm)
                                 gdi32.DeleteDC(hdc_mem)
-                                user32.ReleaseDC(None, hdc_screen)
                             except Exception:
                                 pass
                             hdc_mem = None
@@ -549,9 +597,9 @@ class ScreenStreamer:
                     now_perf = time.perf_counter()
                     is_dirty = True
                     current_crc = None
-                    if _HAS_NUMPY and (now_perf - last_keyframe_time) < 2.0:
+                    if _HAS_NUMPY and (now_perf - last_keyframe_time) < 0.6:
                         raw_np = np.frombuffer(buf, dtype=np.uint8)
-                        current_crc = zlib.crc32(raw_np.view(np.uint32).ravel()[::13].copy())
+                        current_crc = zlib.crc32(raw_np.view(np.uint32).ravel()[::7].copy())
                         if last_frame_crc is not None and cursor_pos == last_cursor_pos and current_crc == last_frame_crc:
                             is_dirty = False
 
@@ -561,7 +609,7 @@ class ScreenStreamer:
                         if _HAS_NUMPY:
                             if current_crc is None:
                                 raw_np = np.frombuffer(buf, dtype=np.uint8)
-                                last_frame_crc = zlib.crc32(raw_np.view(np.uint32).ravel()[::13].copy())
+                                last_frame_crc = zlib.crc32(raw_np.view(np.uint32).ravel()[::7].copy())
                             else:
                                 last_frame_crc = current_crc
                         last_cursor_pos = cursor_pos
@@ -599,7 +647,6 @@ class ScreenStreamer:
                     gdi32.SelectObject(hdc_mem, old_bm)
                     gdi32.DeleteObject(hbm)
                     gdi32.DeleteDC(hdc_mem)
-                    user32.ReleaseDC(None, hdc_screen)
                 except Exception:
                     pass
 
@@ -609,8 +656,10 @@ class ScreenStreamer:
 
         try:
             while self.running and self._generation == generation:
-                has_active = (len(self._connected_client_ids - self._paused_client_ids) > 0) if self._connected_client_ids else (self._active_viewers > 0)
-                if not has_active and self._consumers > 0:
+                with self._lock:
+                    has_active = (len(self._connected_client_ids - self._paused_client_ids) > 0) if self._connected_client_ids else (self._active_viewers > 0)
+                    consumers = self._consumers
+                if not has_active and consumers > 0:
                     # Viewers connected but screen tab paused -> sleep completely until resumed
                     self._wake_event.wait(timeout=0.5)
                     continue

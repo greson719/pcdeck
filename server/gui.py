@@ -331,27 +331,33 @@ def mark_first_run_startup_prompt_done():
 
 def open_url_in_browser(url: str):
     """Reliably open a URL in the user's default browser on Windows."""
+    clean_url = (url or "").strip()
+    if not clean_url.lower().startswith(("https://", "http://", "ms-windows-store://", "mailto:")):
+        return False
     try:
-        os.startfile(url)
+        os.startfile(clean_url)
         return True
     except Exception:
         pass
     try:
         import webbrowser
-        if webbrowser.open(url, new=2):
+        if webbrowser.open(clean_url, new=2):
             return True
     except Exception:
         pass
     try:
         import subprocess
-        subprocess.Popen(["cmd", "/c", "start", "", url], shell=True)
+        subprocess.Popen(
+            ["cmd", "/c", "start", "", clean_url],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         return True
     except Exception:
         pass
     return False
 
 
-DODO_CHECKOUT_URL = "https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&redirect_url=https://getpcdeck.com&singlePage=true"
+DODO_CHECKOUT_URL = "https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&redirect_url=https://getpcdeck.com&singlePage=true&showDiscounts=false"
 
 
 def load_app_settings() -> dict:
@@ -579,8 +585,8 @@ C_SUCCESS = THEME_DARK["C_SUCCESS"]
 C_WARNING = THEME_DARK["C_WARNING"]
 C_DANGER = THEME_DARK["C_DANGER"]         # Stop / error crimson
 
-CURRENT_DESKTOP_VERSION_CODE = 280
-CURRENT_DESKTOP_VERSION_NAME = "2.8.0"
+CURRENT_DESKTOP_VERSION_CODE = 281
+CURRENT_DESKTOP_VERSION_NAME = "2.8.1"
 
 # Typography: one family, hierarchy carried by size and weight rather than
 # setting everything to 8px bold.
@@ -2841,7 +2847,7 @@ class PCDeckProGUI:
 
         self.lic_btn = CTkModernButton(
             lic_row1,
-            text="Manage Pro" if self.is_pc_pro else "Upgrade to Pro ($3.99)",
+            text="Manage Pro" if self.is_pc_pro else "Upgrade to Pro ($4.99)",
             font=F_BUTTON,
             fg="#ffd700" if self.is_pc_pro else "#000000",
             bg=self.c_surface_3 if self.is_pc_pro else "#eab308",
@@ -3127,17 +3133,21 @@ class PCDeckProGUI:
 
 
     def _start_uptime_ticker(self):
-        self._update_uptime_tick()
+        self._uptime_gen = getattr(self, "_uptime_gen", 0) + 1
+        gen = self._uptime_gen
+        self._update_uptime_tick(gen)
 
-    def _update_uptime_tick(self):
+    def _update_uptime_tick(self, gen=None):
         try:
+            if gen is not None and gen != getattr(self, "_uptime_gen", gen):
+                return
             if hasattr(self, "uptime_lbl") and self.uptime_lbl and self.uptime_lbl.winfo_exists():
                 elapsed = int(time.time() - getattr(self, "start_time", time.time()))
                 hrs, rem = divmod(elapsed, 3600)
                 mins, secs = divmod(rem, 60)
                 self.uptime_lbl.config(text=f"Uptime: {hrs:02d}:{mins:02d}:{secs:02d}")
             self._update_network_health()
-            self.root.after(1000, self._update_uptime_tick)
+            self.root.after(1000, lambda g=gen: self._update_uptime_tick(g))
         except Exception:
             pass
 
@@ -3626,35 +3636,53 @@ class PCDeckProGUI:
         dlg.deiconify()
 
     def refresh_network_ip(self):
-        """Manually force detect local Wi-Fi, USB Tethering, or Hotspot IP address."""
-        try:
+        """Force detect local Wi-Fi, USB Tethering, or Hotspot IP address off the UI thread."""
+        def _worker():
             try:
-                from server.main import get_local_ip
-            except ImportError:
-                from main import get_local_ip
-            new_ip = get_local_ip()
-            self.current_ip = new_ip
-            self.server_url = f"http://{new_ip}:{SERVER_PORT}"
-            self.ip_entry.config(state="normal")
-            self.ip_entry.delete(0, tk.END)
-            self.ip_entry.insert(0, self.server_url)
-            self.ip_entry.config(state="readonly", readonlybackground=C_INPUT, fg=C_ACCENT)
-            self._generate_qr_image()
-            if hasattr(self, "phone_status_lbl") and self.phone_status_lbl.winfo_exists():
-                if new_ip.startswith("192.168.42."):
-                    mode = "USB Tethered"
-                elif new_ip.startswith("192.168.43.") or new_ip.startswith("172."):
-                    mode = "Phone Hotspot"
-                elif not new_ip.startswith("127."):
-                    mode = "Wi-Fi Ready"
-                else:
-                    mode = "Waiting for Network (Localhost)"
-                self.phone_status_lbl.config(
-                    text=f"● {mode}: {new_ip}",
-                    fg=C_SUCCESS if not new_ip.startswith("127.") else C_WARNING,
-                )
-        except Exception:
-            pass
+                try:
+                    from server.main import get_local_ip
+                except ImportError:
+                    from main import get_local_ip
+                new_ip = get_local_ip()
+            except Exception:
+                return
+
+            def _apply():
+                try:
+                    if not hasattr(self, "root") or not self.root.winfo_exists():
+                        return
+                    self.current_ip = new_ip
+                    self._cached_ip = new_ip
+                    self.server_url = f"http://{new_ip}:{SERVER_PORT}"
+                    if hasattr(self, "ip_entry") and self.ip_entry.winfo_exists():
+                        self.ip_entry.config(state="normal")
+                        self.ip_entry.delete(0, tk.END)
+                        self.ip_entry.insert(0, self.server_url)
+                        self.ip_entry.config(state="readonly", readonlybackground=C_INPUT, fg=C_ACCENT)
+                    self._generate_qr_image()
+                    if hasattr(self, "phone_status_lbl") and self.phone_status_lbl.winfo_exists():
+                        if new_ip.startswith("192.168.42."):
+                            mode = "USB Tethered"
+                        elif new_ip.startswith("192.168.43.") or new_ip.startswith("172."):
+                            mode = "Phone Hotspot"
+                        elif not new_ip.startswith("127."):
+                            mode = "Wi-Fi Ready"
+                        else:
+                            mode = "Waiting for Network (Localhost)"
+                        self.phone_status_lbl.config(
+                            text=f"● {mode}: {new_ip}",
+                            fg=C_SUCCESS if not new_ip.startswith("127.") else C_WARNING,
+                        )
+                except Exception:
+                    pass
+
+            try:
+                if hasattr(self, "root") and self.root.winfo_exists():
+                    self.root.after(0, _apply)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="PCDeck-IPRefresh").start()
 
     @staticmethod
     def _format_transfer_dir_label(path: str, max_len: int = 44) -> str:
@@ -4267,7 +4295,11 @@ class PCDeckProGUI:
         def _elevate_firewall():
             try:
                 import ctypes
-                cmd = 'netsh advfirewall firewall add rule name="PCDeck Pro Port 8000" dir=in action=allow protocol=TCP localport=8000 profile=any & netsh advfirewall firewall add rule name="PCDeck Pro UDP Discovery" dir=in action=allow protocol=UDP localport=8001 profile=any'
+                cmd = (
+                    'netsh advfirewall firewall add rule name="PCDeck Pro Port 8000" dir=in action=allow protocol=TCP localport=8000 profile=any'
+                    ' & netsh advfirewall firewall add rule name="PCDeck Pro SSL Port 8443" dir=in action=allow protocol=TCP localport=8443 profile=any'
+                    ' & netsh advfirewall firewall add rule name="PCDeck Pro UDP Discovery" dir=in action=allow protocol=UDP localport=8001 profile=any'
+                )
                 ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", f"/c {cmd}", None, 0)
                 self.show_toast("Windows Firewall rule requested (Check UAC prompt)", "info")
             except Exception as ex:
@@ -4275,7 +4307,7 @@ class PCDeckProGUI:
 
         tk.Button(
             fw_box,
-            text="Allow PCDeck in Windows Firewall (Port 8000)",
+            text="Allow PCDeck in Windows Firewall (Ports 8000 & 8443)",
             font=(F_FAMILY, 8, "bold"),
             fg=C_BG,
             bg=C_ACCENT,
@@ -4370,7 +4402,7 @@ class PCDeckProGUI:
 
         tk.Label(
             pad,
-            text="Pay once: $3.99 — No subscriptions, no ads, free updates forever.\nEnables 60/120 FPS screen streaming, 1080p 60fps webcam, uncapped LAN transfers, and custom themes across all devices.",
+            text="Pay once: $4.99 — No subscriptions, no ads, free updates forever.\nEnables 60/120 FPS screen streaming, 1080p 60fps webcam, uncapped LAN transfers, and custom themes across all devices.",
             font=F_SMALL,
             fg=C_TEXT_DIM,
             bg=C_SURFACE,
@@ -4426,17 +4458,39 @@ class PCDeckProGUI:
                 messagebox.showwarning("License ID Detected", "You entered a License ID (starts with 'lic_').\n\nPlease enter the 36-character License Key (UUID) sent in your Dodo Payments confirmation email or receipt.", parent=dlg)
                 return
 
-            ok, msg, _ = activate_license_online(k)
-            if ok:
-                self.is_pc_pro = True
-                self.license_info = load_pc_license()
-                self._apply_pro_state()
-                messagebox.showinfo("PCDeck Pro", msg, parent=dlg)
-                dlg.destroy()
-            else:
-                messagebox.showerror("Activation Failed", msg, parent=dlg)
+            activate_btn.config(state="disabled", text="Activating...")
 
-        tk.Button(
+            def _do_activate():
+                try:
+                    ok, msg, _ = activate_license_online(k)
+                except Exception as ex:
+                    ok, msg = False, str(ex)
+
+                def _finish():
+                    try:
+                        if dlg.winfo_exists():
+                            activate_btn.config(state="normal", text="Activate License Key")
+                        if ok:
+                            self.is_pc_pro = True
+                            self._cached_pro_active = True
+                            self.license_info = load_pc_license()
+                            self._apply_pro_state()
+                            messagebox.showinfo("PCDeck Pro", msg, parent=dlg if dlg.winfo_exists() else self.root)
+                            if dlg.winfo_exists():
+                                dlg.destroy()
+                        else:
+                            messagebox.showerror("Activation Failed", msg, parent=dlg if dlg.winfo_exists() else self.root)
+                    except Exception:
+                        pass
+
+                try:
+                    self.root.after(0, _finish)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_do_activate, daemon=True, name="PCDeck-LicenseActivate").start()
+
+        activate_btn = tk.Button(
             btn_row,
             text="Activate License Key",
             font=F_BODY_STRONG,
@@ -4447,11 +4501,12 @@ class PCDeckProGUI:
             padx=12,
             pady=6,
             command=on_activate,
-        ).pack(side="left", fill="x", expand=True, padx=(0, 6))
+        )
+        activate_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
         tk.Button(
             btn_row,
-            text="Get Pro ($3.99)",
+            text="Get Pro ($4.99)",
             font=F_BODY_STRONG,
             fg=C_TEXT,
             bg=C_SURFACE_3,
@@ -4528,8 +4583,11 @@ class PCDeckProGUI:
             return
 
         def run_uvicorn():
+            loop = None
             try:
                 import asyncio
+                from server.main import _serve_http_and_https
+
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
                 config = uvicorn.Config(
@@ -4543,12 +4601,40 @@ class PCDeckProGUI:
                     ws_ping_timeout=10.0,
                 )
                 self.server = uvicorn.Server(config)
-                log_debug(f"Starting uvicorn server on port {SERVER_PORT}...")
-                self.server.run()
+
+                self.ssl_server = None
+                try:
+                    from server.cert_manager import get_or_create_ssl_cert
+                    cur_ip = getattr(self, "current_ip", LOCAL_IP)
+                    cert_path, key_path = get_or_create_ssl_cert(primary_ip=cur_ip)
+                    if cert_path and key_path:
+                        ssl_config = uvicorn.Config(
+                            app=app,
+                            host="0.0.0.0",
+                            port=SERVER_SSL_PORT,
+                            ssl_keyfile=key_path,
+                            ssl_certfile=cert_path,
+                            log_level="error",
+                            access_log=False,
+                            loop="asyncio",
+                            ws_ping_interval=10.0,
+                            ws_ping_timeout=10.0,
+                        )
+                        self.ssl_server = uvicorn.Server(ssl_config)
+                except BaseException as ssl_e:
+                    log_debug(f"SSL Uvicorn init skipped: {ssl_e}")
+
+                log_debug(f"Starting uvicorn servers on ports {SERVER_PORT}/{SERVER_SSL_PORT} (single loop)...")
+                loop.run_until_complete(_serve_http_and_https(self.server, self.ssl_server))
                 log_debug("Uvicorn server finished.")
             except BaseException as e:
                 log_debug(f"Uvicorn server exited or failed: {e}")
             finally:
+                if loop is not None:
+                    try:
+                        loop.close()
+                    except Exception:
+                        pass
                 self.is_running = False
                 try:
                     if hasattr(self, "root") and self.root:
@@ -4556,41 +4642,10 @@ class PCDeckProGUI:
                 except Exception:
                     pass
 
+        self._manually_stopped = False
         self.is_running = True
         self.server_thread = threading.Thread(target=run_uvicorn, daemon=True)
         self.server_thread.start()
-
-        def run_uvicorn_ssl():
-            try:
-                from server.cert_manager import get_or_create_ssl_cert
-                cur_ip = getattr(self, "current_ip", LOCAL_IP)
-                cert_path, key_path = get_or_create_ssl_cert(primary_ip=cur_ip)
-                if not cert_path or not key_path:
-                    return
-                import asyncio
-                ssl_loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(ssl_loop)
-                ssl_config = uvicorn.Config(
-                    app=app,
-                    host="0.0.0.0",
-                    port=SERVER_SSL_PORT,
-                    ssl_keyfile=key_path,
-                    ssl_certfile=cert_path,
-                    log_level="error",
-                    access_log=False,
-                    loop="asyncio",
-                    ws_ping_interval=10.0,
-                    ws_ping_timeout=10.0,
-                )
-                self.ssl_server = uvicorn.Server(ssl_config)
-                log_debug(f"Starting uvicorn SSL server on port {SERVER_SSL_PORT}...")
-                self.ssl_server.run()
-                log_debug("Uvicorn SSL server finished.")
-            except BaseException as e:
-                log_debug(f"SSL Uvicorn server exited or failed: {e}")
-
-        self.ssl_thread = threading.Thread(target=run_uvicorn_ssl, daemon=True)
-        self.ssl_thread.start()
 
         if hasattr(self, "status_pill") and self.status_pill.winfo_exists():
             self.status_pill.config(text="● SERVER ONLINE", bg=C_SUCCESS, fg=C_BG)
@@ -4600,9 +4655,15 @@ class PCDeckProGUI:
             self.server.should_exit = True
         if hasattr(self, "ssl_server") and self.ssl_server:
             self.ssl_server.should_exit = True
+        self._manually_stopped = False
         self.is_running = False
 
-        def _finish_restart():
+        def _finish_restart(attempt: int = 0):
+            http_alive = bool(getattr(self, "server_thread", None) and self.server_thread.is_alive())
+            ssl_alive = bool(getattr(self, "ssl_thread", None) and self.ssl_thread.is_alive())
+            if (http_alive or ssl_alive) and attempt < 10:
+                self.root.after(200, lambda: _finish_restart(attempt + 1))
+                return
             self.start_server()
             self.refresh_network_ip()
             if hasattr(self, "status_pill") and self.status_pill.winfo_exists():
@@ -4616,6 +4677,7 @@ class PCDeckProGUI:
         self.root.after(300, _finish_restart)
 
     def stop_server(self):
+        self._manually_stopped = True
         if self.server:
             self.server.should_exit = True
         if hasattr(self, "ssl_server") and self.ssl_server:
@@ -4915,8 +4977,8 @@ class PCDeckProGUI:
                         if self.lic_status_lbl.cget("text") != "FREE EDITION":
                             self.lic_status_lbl.config(text="FREE EDITION", fg=C_TEXT_DIM)
                     if hasattr(self, "lic_btn") and self.lic_btn.winfo_exists():
-                        if self.lic_btn.cget("text") != "Upgrade to Pro ($3.99)":
-                            self.lic_btn.config(text="Upgrade to Pro ($3.99)", fg="#000000", bg="#eab308")
+                        if self.lic_btn.cget("text") != "Upgrade to Pro ($4.99)":
+                            self.lic_btn.config(text="Upgrade to Pro ($4.99)", fg="#000000", bg="#eab308")
 
                 # 2. Dynamic Hotspot / Wi-Fi IP auto-detection (from in-memory cache)
                 latest_ip = getattr(self, "_cached_ip", getattr(self, "current_ip", LOCAL_IP))
@@ -4998,8 +5060,8 @@ class PCDeckProGUI:
                     except Exception:
                         self.audio_status_lbl.config(text="● Unavailable", fg=C_WARNING)
 
-                # 6. Auto-revive Uvicorn Server Watchdog
-                if not self.is_running or not (self.server_thread and self.server_thread.is_alive()):
+                # 6. Auto-revive Uvicorn Server Watchdog (respect manual stop)
+                if not getattr(self, "_manually_stopped", False) and (not self.is_running or not (self.server_thread and self.server_thread.is_alive())):
                     log_debug("[Watchdog] Uvicorn server thread is inactive, auto-starting server...")
                     self.is_running = False
                     self.start_server()
@@ -5023,23 +5085,35 @@ class PCDeckProGUI:
             messagebox.showerror("Phone Controller Error", f"Could not open Phone Controller: {e}")
 
     def quick_wireless_connect(self):
-        """Switch USB to wireless mode or open pairing dialog."""
-        devs = get_connected_devices()
-        active = [d for d in devs if d["state"] == "device"]
-        if active and not active[0]["is_wifi"]:
-            serial = active[0]["serial"]
-            ok, msg = switch_device_to_wireless(serial)
-            if ok:
-                messagebox.showinfo("Wireless Mode", f"{msg}\n\nYou can now unplug the USB cable.")
-                return
+        """Switch USB to wireless mode or open pairing dialog without blocking UI thread."""
+        def _worker():
+            try:
+                devs = get_connected_devices()
+                active = [d for d in devs if d["state"] == "device"]
+                if active and not active[0]["is_wifi"]:
+                    serial = active[0]["serial"]
+                    ok, msg = switch_device_to_wireless(serial)
+                    if ok:
+                        self.root.after(0, lambda m=msg: messagebox.showinfo("Wireless Mode", f"{m}\n\nYou can now unplug the USB cable."))
+                        return
+            except Exception:
+                pass
 
-        # Open wireless pairing dialog
-        if hasattr(self, "phone_remote_win") and self.phone_remote_win and self.phone_remote_win.win.winfo_exists():
-            self.phone_remote_win.open_wireless_dialog()
-        else:
-            self.open_phone_remote()
-            if hasattr(self, "phone_remote_win") and self.phone_remote_win:
-                self.phone_remote_win.open_wireless_dialog()
+            def _open_dialog():
+                if hasattr(self, "phone_remote_win") and self.phone_remote_win and self.phone_remote_win.win.winfo_exists():
+                    self.phone_remote_win.open_wireless_dialog()
+                else:
+                    self.open_phone_remote()
+                    if hasattr(self, "phone_remote_win") and self.phone_remote_win:
+                        self.phone_remote_win.open_wireless_dialog()
+
+            try:
+                if hasattr(self, "root") and self.root.winfo_exists():
+                    self.root.after(0, _open_dialog)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="PCDeck-QuickWireless").start()
 
     # ---------------------------------------------------------------------------
     # System Tray & Quick-Access Taskbar Flyout Card
@@ -6743,6 +6817,8 @@ def start_single_instance_ipc_server(root: tk.Tk, on_show_callback, event_names=
                     res = kernel32.WaitForSingleObject(h_event, 1000)
                     if res == 0:  # WAIT_OBJECT_0
                         debounced_trigger()
+                    elif res == 0xFFFFFFFF:  # WAIT_FAILED
+                        break
 
             threading.Thread(target=_event_listener_worker, daemon=True, name="PCDeck-IPC-Event").start()
 
@@ -6775,6 +6851,39 @@ def start_single_instance_ipc_server(root: tk.Tk, on_show_callback, event_names=
         PBT_APMSUSPEND = 0x0004
         PBT_APMRESUMEAUTOMATIC = 0x0012
 
+        def _quiesce_before_exit():
+            """Safely stops active streaming, audio, and network hooks before forced OS exit."""
+            try:
+                stop_watchdog()
+            except Exception:
+                pass
+            for mod_name in ("server.audio_streamer", "audio_streamer"):
+                mod = sys.modules.get(mod_name)
+                if mod is not None:
+                    a_stream = getattr(mod, "audio_streamer", None)
+                    if a_stream is not None:
+                        try: a_stream.stop()
+                        except Exception: pass
+                        try: a_stream.stop_tcp_server()
+                        except Exception: pass
+                    m_sink = getattr(mod, "mic_sink", None)
+                    if m_sink is not None:
+                        try: m_sink.stop()
+                        except Exception: pass
+            for mod_name in ("server.screen_streamer", "screen_streamer"):
+                mod = sys.modules.get(mod_name)
+                if mod is not None:
+                    s_stream = getattr(mod, "screen_streamer", None)
+                    if s_stream is not None:
+                        try: s_stream.stop()
+                        except Exception: pass
+            try:
+                if wifi_latency_manager:
+                    wifi_latency_manager._cleanup_on_exit()
+                restore_all_wlan_autoconfig()
+            except Exception:
+                pass
+
         def py_wndproc(hwnd, msg, wparam, lparam):
             if msg == wm_show:
                 debounced_trigger()
@@ -6787,13 +6896,13 @@ def start_single_instance_ipc_server(root: tk.Tk, on_show_callback, event_names=
                 # OS session is ending or Store AppX update is terminating the process
                 log_debug(f"Win32 WM_ENDSESSION received (wparam={wparam}). Exiting cleanly.")
                 if wparam:
-                    import os
+                    _quiesce_before_exit()
                     os._exit(0)
                 return 0
             elif msg == WM_CLOSE:
                 # Windows Restart Manager sent WM_CLOSE to process window to service app
                 log_debug("Win32 WM_CLOSE received on IPC window. Performing clean quiesce.")
-                import os
+                _quiesce_before_exit()
                 os._exit(0)
             elif msg == WM_POWERBROADCAST:
                 if wparam == PBT_APMSUSPEND:

@@ -114,7 +114,8 @@
 
     // 2. If disconnected from WebSocket but host IP is configured, attempt HTTP trigger to PC
     if (host) {
-      fetch('http://' + host + ':' + port + '/api/open_store_review', { method: 'POST', mode: 'no-cors' }).catch(function () {});
+      const httpProto = (window.location.protocol === 'https:' || String(port) === '8443') ? 'https:' : 'http:';
+      fetch(httpProto + '//' + host + ':' + port + '/api/open_store_review', { method: 'POST', mode: 'no-cors' }).catch(function () {});
       showToast('Opening Microsoft Store review on PC...', 'info');
       return;
     }
@@ -130,6 +131,87 @@
     }
     window.open(url, '_blank', 'noopener,noreferrer');
   };
+
+  let storeReviewTimer = null;
+  let storeReviewHideTimer = null;
+  let storeReviewHadError = false;
+
+  function clearStoreReviewTimers() {
+    if (storeReviewTimer) {
+      clearTimeout(storeReviewTimer);
+      storeReviewTimer = null;
+    }
+    if (storeReviewHideTimer) {
+      clearTimeout(storeReviewHideTimer);
+      storeReviewHideTimer = null;
+    }
+  }
+
+  function hideStoreReviewCard() {
+    if (storeReviewHideTimer) {
+      clearTimeout(storeReviewHideTimer);
+      storeReviewHideTimer = null;
+    }
+    const card = document.getElementById('store-review-card');
+    if (card) card.classList.remove('show');
+  }
+
+  function scheduleStoreReviewPrompt(sessionCount) {
+    if (!sessionCount || sessionCount < 3 || storeReviewHadError) return;
+    let promptState = '';
+    try { promptState = localStorage.getItem('pcdeck_review_prompt_state') || ''; } catch (e) {}
+    if (promptState) return;
+
+    clearStoreReviewTimers();
+    storeReviewTimer = setTimeout(() => {
+      storeReviewTimer = null;
+      if (storeReviewHadError || !state.connected || !mainWs || mainWs.readyState !== WebSocket.OPEN) return;
+
+      const proModal = document.getElementById('pro-upgrade-modal');
+      const onboardModal = document.getElementById('onboarding-modal');
+      const hudModal = document.getElementById('hud-add-btn-modal');
+      const busy =
+        (proModal && proModal.style.display === 'flex') ||
+        (onboardModal && (onboardModal.classList.contains('show') || onboardModal.style.display === 'flex')) ||
+        (hudModal && hudModal.style.display === 'flex');
+      if (busy) return;
+
+      const card = document.getElementById('store-review-card');
+      if (!card) return;
+
+      // Mark once at display time so it never nags again across sessions
+      try { localStorage.setItem('pcdeck_review_prompt_state', 'shown'); } catch (e) {}
+      card.classList.add('show');
+      storeReviewHideTimer = setTimeout(hideStoreReviewCard, 45000);
+    }, 120000);
+  }
+
+  (function wireStoreReviewCard() {
+    const btnClose = document.getElementById('btn-close-store-review');
+    const btnRate = document.getElementById('btn-store-review-rate');
+    const btnLater = document.getElementById('btn-store-review-later');
+    if (btnClose) {
+      btnClose.onclick = () => {
+        try { localStorage.setItem('pcdeck_review_prompt_state', 'dismissed'); } catch (e) {}
+        hideStoreReviewCard();
+      };
+    }
+    if (btnLater) {
+      btnLater.onclick = () => {
+        try { localStorage.setItem('pcdeck_review_prompt_state', 'dismissed'); } catch (e) {}
+        hideStoreReviewCard();
+      };
+    }
+    if (btnRate) {
+      btnRate.onclick = () => {
+        try { localStorage.setItem('pcdeck_review_prompt_state', 'done'); } catch (e) {}
+        hideStoreReviewCard();
+        if (typeof window.openMsStoreReview === 'function') {
+          window.openMsStoreReview();
+        }
+      };
+    }
+  })();
 
   // Global PCDeck Icon Registry & Helper Function
   const PC_DECK_ICONS = {
@@ -2076,7 +2158,7 @@
     clearWsConnectTimeout();
     const isHttp = window.location.protocol.startsWith('http') && window.location.hostname;
     const host = state.serverHost || (isHttp ? window.location.hostname : '127.0.0.1');
-    const port = state.serverPort || (isHttp ? (window.location.port || '8000') : '8000');
+    const port = getActiveServerPort();
     state.serverHost = host;
     state.serverPort = port;
 
@@ -2101,6 +2183,9 @@
       fetch(`${pingProto}//${host}:${port}/api/ping`, { cache: 'no-store' })
         .then(res => res.json())
         .then(pingData => {
+          if (pingData && pingData.ssl_port) {
+            state.sslPort = String(pingData.ssl_port);
+          }
           if (pingData && (pingData.name || pingData.ip)) {
             window.currentPcHostname = pingData.name || pingData.ip;
             recordRecentPC(host, port, pingData.name || pingData.ip);
@@ -2115,16 +2200,24 @@
             }
             if (typeof updateProUI === 'function') updateProUI(false);
           }
-          if (!storedToken && pingData && pingData.token) {
+          if (pingData && Number(pingData.preview_remaining_sec) > 0 && typeof window.syncServerProPreview === 'function') {
+            window.syncServerProPreview(Number(pingData.preview_remaining_sec));
+          }
+          if (pingData && pingData.token) {
             const tok = pingData.token.trim();
-            try { localStorage.setItem('pcdeck_token', tok); } catch (e) {}
-            if (mainWs && mainWs.readyState === WebSocket.OPEN) {
-              try { mainWs.send(`pair,${tok}`); } catch (e) {}
-            }
-            const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            state.screenWsUrl = `${proto}//${host}:${port}/ws/screen?token=${encodeURIComponent(tok)}`;
-            if (state.activeTab === 'tab-screen') {
-              connectScreenWs(true);
+            const tokenChanged = storedToken !== tok;
+            if (tokenChanged) {
+              storedToken = tok;
+              try { localStorage.setItem('pcdeck_token', tok); } catch (e) {}
+              if (mainWs && mainWs.readyState === WebSocket.OPEN) {
+                try { mainWs.send(`pair,${tok}`); } catch (e) {}
+              }
+              const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+              const nextScreenUrl = `${proto}//${host}:${port}/ws/screen?token=${encodeURIComponent(tok)}`;
+              state.screenWsUrl = nextScreenUrl;
+              if (state.activeTab === 'tab-screen' && (!screenWs || (screenWs.readyState !== WebSocket.OPEN && screenWs.readyState !== WebSocket.CONNECTING) || screenWs.url !== nextScreenUrl)) {
+                connectScreenWs(true);
+              }
             }
           }
         })
@@ -2136,9 +2229,13 @@
     const targetWsUrl = `${protocol}//${host}:${port}/ws${tokenQuery}`;
     const targetScreenWsUrl = `${protocol}//${host}:${port}/ws/screen${tokenQuery}`;
 
-    // If socket is already OPEN and connecting to the same target, avoid redundant reconnect and maintain solid status
-    if (!force && mainWs && mainWs.readyState === WebSocket.OPEN && state.connected && state.wsUrl === targetWsUrl) {
-      updateStatus('connected', 'Connected');
+    // If socket is already OPEN or CONNECTING to the same target, avoid aborting an in-flight handshake
+    if (!force && mainWs && (mainWs.readyState === WebSocket.OPEN || mainWs.readyState === WebSocket.CONNECTING) && state.wsUrl === targetWsUrl) {
+      if (mainWs.readyState === WebSocket.OPEN && state.connected) {
+        updateStatus('connected', 'Connected');
+      } else {
+        updateStatus('connecting', 'Connecting...');
+      }
       if (state.activeTab === 'tab-screen') {
         connectScreenWs();
       }
@@ -2149,6 +2246,7 @@
     if (!state.connected || !mainWs || mainWs.readyState !== WebSocket.OPEN) {
       updateStatus('connecting', 'Connecting...');
     }
+    if (window._pcdeckDbg) window._pcdeckDbg('ws_connect', `${protocol}//${host}:${port}/ws (tok=${storedToken ? 'yes' : 'no'})`);
 
     state.wsUrl = targetWsUrl;
     state.screenWsUrl = targetScreenWsUrl;
@@ -2212,6 +2310,7 @@
   }
 
   let screenReconnectTimer = null;
+  let screenConnectTimeoutTimer = null;
   let lastScreenFrameReceivedTime = Date.now();
   let lastVideoFrameReceivedTime = Date.now();
   let screenFirstFrameSeen = false;
@@ -2219,6 +2318,7 @@
   let screenLoaderInterval = null;
 
   function hideScreenLoader() {
+    if (!screenFirstFrameSeen && window._pcdeckDbg) window._pcdeckDbg('first_frame', 'rendered');
     screenFirstFrameSeen = true;
     if (screenLoaderInterval) {
       clearInterval(screenLoaderInterval);
@@ -2283,6 +2383,10 @@
       clearTimeout(screenReconnectTimer);
       screenReconnectTimer = null;
     }
+    if (screenConnectTimeoutTimer) {
+      clearTimeout(screenConnectTimeoutTimer);
+      screenConnectTimeoutTimer = null;
+    }
     if (screenLoaderInterval) {
       clearInterval(screenLoaderInterval);
       screenLoaderInterval = null;
@@ -2321,13 +2425,13 @@
   let currentAppliedFps = 30;
 
   function getLatencyColor(ms) {
-    if (ms <= 25) return '#00ff66'; // Cyber Lime (Ultra-fast <25ms)
-    if (ms <= 45) return '#00f0ff'; // Neon Cyan (Fast LAN 25-45ms)
-    if (ms <= 75) return '#a3e635'; // Lime Yellow (Normal 45-75ms)
-    if (ms <= 110) return '#eab308'; // Amber (Moderate 75-110ms)
-    if (ms <= 180) return '#f97316'; // Neon Orange (Elevated 110-180ms)
-    if (ms <= 300) return '#ef4444'; // Red-Orange (High 180-300ms)
-    return '#ff0055';               // Neon Crimson (Critical lag >300ms)
+    if (ms <= 25) return '#10b981'; // Brand Emerald (Ultra-fast <25ms)
+    if (ms <= 45) return '#10b981'; // Brand Emerald (Fast LAN 25-45ms)
+    if (ms <= 75) return '#22c55e'; // Clean Green (Normal 45-75ms)
+    if (ms <= 110) return '#d97706'; // Muted Amber (Moderate 75-110ms)
+    if (ms <= 180) return '#ea580c'; // Orange (Elevated 110-180ms)
+    if (ms <= 300) return '#ef4444'; // Red (High 180-300ms)
+    return '#dc2626';               // Critical lag >300ms
   }
 
   let lastLatencyUiUpdate = 0;
@@ -2453,17 +2557,32 @@
     }
   }
 
+  function getActiveServerPort() {
+    if (window.location.protocol === 'https:') {
+      return (window.location.port && window.location.port !== '') ? window.location.port : String(state.sslPort || '8443');
+    }
+    if (window.location.protocol === 'http:') {
+      return (window.location.port && window.location.port !== '') ? window.location.port : ((state.serverPort && String(state.serverPort) !== String(state.sslPort || '8443')) ? String(state.serverPort) : '8000');
+    }
+    return state.serverPort || '8000';
+  }
+
   function connectScreenWs(force = false) {
     if (screenReconnectTimer) {
       clearTimeout(screenReconnectTimer);
       screenReconnectTimer = null;
+    }
+    if (screenConnectTimeoutTimer) {
+      clearTimeout(screenConnectTimeoutTimer);
+      screenConnectTimeoutTimer = null;
     }
     const urlParams = new URLSearchParams(window.location.search);
     const urlToken = urlParams.get('token') || urlParams.get('t') || '';
     const currentToken = localStorage.getItem('pcdeck_token') || urlToken;
     const tokenQuery = currentToken ? `?token=${encodeURIComponent(currentToken)}` : '';
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const screenWsUrl = `${protocol}//${state.serverHost}:${state.serverPort}/ws/screen${tokenQuery}`;
+    const targetPort = getActiveServerPort();
+    const screenWsUrl = `${protocol}//${state.serverHost}:${targetPort}/ws/screen${tokenQuery}`;
     state.screenWsUrl = screenWsUrl;
 
     // If socket is already OPEN or CONNECTING to the same exact URL, maintain it and nudge for frames
@@ -2493,9 +2612,22 @@
       }
       const ws = new WebSocket(screenWsUrl);
       screenWs = ws;
+      if (window._pcdeckDbg) window._pcdeckDbg('screen_ws_new', screenWsUrl.replace(/token=[^&]+/, 'token=***'));
+      screenConnectTimeoutTimer = setTimeout(() => {
+        if (ws === screenWs && ws.readyState === WebSocket.CONNECTING) {
+          if (window._pcdeckDbg) window._pcdeckDbg('screen_ws_timeout', '3500ms');
+          try { ws.close(); } catch (e) {}
+          connectScreenWs(true);
+        }
+      }, 3500);
       ws.binaryType = 'blob';
       ws.onopen = () => {
         if (ws !== screenWs) return;
+        if (screenConnectTimeoutTimer) {
+          clearTimeout(screenConnectTimeoutTimer);
+          screenConnectTimeoutTimer = null;
+        }
+        if (window._pcdeckDbg) window._pcdeckDbg('screen_ws_open', 'ok');
         state.screenConnected = true;
         lastScreenFrameReceivedTime = Date.now();
         lastVideoFrameReceivedTime = Date.now();
@@ -2515,22 +2647,38 @@
           lastScreenFrameReceivedTime = Date.now();
           if (typeof event.data !== 'string') {
             lastVideoFrameReceivedTime = Date.now();
-            // Instant frame ACK back to server so server knows this frame cleared the network pipe!
-            try { ws.send('a'); } catch (e) {}
             renderScreenFrame(event.data);
           } else {
             handleScreenTextMessage(event.data);
           }
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (ws !== screenWs) return;
+        if (window._pcdeckDbg) window._pcdeckDbg('screen_ws_close', 'code=' + (ev ? ev.code : '?'));
         state.screenConnected = false;
+        const isAuthClose = ev && ev.code === 4003;
         if ((state.connected || state.activeTab === 'tab-screen') && !screenReconnectTimer) {
+          const retryMs = isAuthClose ? 350 : 1000;
           screenReconnectTimer = setTimeout(() => {
             screenReconnectTimer = null;
+            if (isAuthClose && state.serverHost) {
+              const pingProto = window.location.protocol.startsWith('http') ? window.location.protocol : 'http:';
+              fetch(`${pingProto}//${state.serverHost}:${state.serverPort || '8000'}/api/ping`, { cache: 'no-store' })
+                .then(r => r.json())
+                .then(d => {
+                  if (d && d.token) {
+                    try { localStorage.setItem('pcdeck_token', d.token.trim()); } catch (e) {}
+                  }
+                })
+                .catch(() => {})
+                .finally(() => {
+                  if (state.activeTab === 'tab-screen') connectScreenWs(true);
+                });
+              return;
+            }
             if (state.activeTab === 'tab-screen') connectScreenWs();
-          }, 1000);
+          }, retryMs);
         }
       };
       ws.onerror = () => {
@@ -2588,6 +2736,7 @@
   let reconnectAttempts = 0;
 
   function onMainWsOpen() {
+    if (window._pcdeckDbg) window._pcdeckDbg('ws_open', state.serverHost + ':' + state.serverPort);
     reconnectAttempts = 0;
     state.connected = true;
     updateStatus('connected', 'Connected');
@@ -2604,6 +2753,7 @@
     try {
       var sc = parseInt(localStorage.getItem('pcdeck_sess_count') || '0', 10) + 1;
       localStorage.setItem('pcdeck_sess_count', sc.toString());
+      scheduleStoreReviewPrompt(sc);
     } catch (e) {}
 
     // Engage native Android low-latency Wi-Fi performance lock immediately upon connection
@@ -2691,6 +2841,24 @@
     }
 
     const data = event.data;
+    if (typeof data === 'string' && data.startsWith('pro_preview_sync,')) {
+      const remSec = Math.max(0, parseInt(data.split(',')[1] || '0', 10) || 0);
+      if (remSec > 0 && typeof window.syncServerProPreview === 'function') {
+        window.syncServerProPreview(remSec);
+      }
+      return;
+    }
+    if (typeof data === 'string' && data.startsWith('pro_preview_cooldown,')) {
+      const daysLeft = Math.max(1, parseInt(data.split(',')[1] || '3', 10) || 3);
+      try {
+        localStorage.setItem('pcdeck_pro_preview_ts_v2', String(Date.now()));
+      } catch (e) {}
+      if (typeof window.stopProPreview === 'function') window.stopProPreview(false);
+      if (typeof updateProUI === 'function') updateProUI(false);
+      showToast(`Free 3-min preview used (resets in ${daysLeft}d)`, 'info');
+      if (typeof window.openProUpgradeModal === 'function') window.openProUpgradeModal();
+      return;
+    }
     if (typeof data === 'string' && data.startsWith('pro_unlocked,')) {
       const parts = data.split(',');
       const isUnlocked = parts[1] === '1';
@@ -2718,16 +2886,20 @@
           try { mainWs.send(`pair,${serverToken}`); } catch (e) {}
         }
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        state.screenWsUrl = `${protocol}//${state.serverHost}:${state.serverPort}/ws/screen?token=${encodeURIComponent(serverToken)}`;
-        if (state.activeTab === 'tab-screen') {
+        const nextScreenUrl = `${protocol}//${state.serverHost}:${state.serverPort}/ws/screen?token=${encodeURIComponent(serverToken)}`;
+        state.screenWsUrl = nextScreenUrl;
+        if (state.activeTab === 'tab-screen' && (!screenWs || (screenWs.readyState !== WebSocket.OPEN && screenWs.readyState !== WebSocket.CONNECTING) || screenWs.url !== nextScreenUrl)) {
           connectScreenWs(true);
         }
       }
       return;
     }
     if (data === 'auth_required' || data.startsWith('pair_error,')) {
+      if (data.startsWith('pair_error,')) {
+        try { localStorage.removeItem('pcdeck_token'); } catch (e) {}
+      }
       const savedTok = localStorage.getItem('pcdeck_token');
-      if (savedTok && mainWs && mainWs.readyState === WebSocket.OPEN) {
+      if (!data.startsWith('pair_error,') && savedTok && mainWs && mainWs.readyState === WebSocket.OPEN) {
         try { mainWs.send(`pair,${savedTok}`); return; } catch (e) {}
       } else if (mainWs && mainWs.readyState === WebSocket.OPEN) {
         try { mainWs.send('get_token'); return; } catch (e) {}
@@ -2738,7 +2910,7 @@
     }
     if (data.startsWith('pair_ok,')) {
       if (state.activeTab === 'tab-screen') {
-        connectScreenWs(true);
+        connectScreenWs();
       }
       return;
     }
@@ -2808,8 +2980,12 @@
     }
   }
 
-  function onMainWsClose() {
+  function onMainWsClose(ev) {
+    const closeReason = (ev && ev.reason) ? String(ev.reason) : '';
+    const isSuperseded = closeReason.indexOf('Superseded') !== -1 || (ev && ev.code === 1000 && closeReason.length > 0);
+    if (window._pcdeckDbg) window._pcdeckDbg('ws_close', 'attempts=' + reconnectAttempts + (closeReason ? ' reason=' + closeReason : ''));
     clearWsConnectTimeout();
+    clearStoreReviewTimers();
     stopUltraLowLatencyBeacon();
     smoothedLatencyMs = 0;
     lastLatencyUiUpdate = 0;
@@ -2817,6 +2993,11 @@
       try { window.AndroidApp.setLowLatencyWifiEnabled(false); } catch (e) {}
     }
     state.connected = false;
+    if (isSuperseded) {
+      clearAutoReconnect();
+      updateStatus('disconnected', 'Active in another tab');
+      return;
+    }
     reconnectAttempts++;
 
     if (reconnectAttempts >= 3) {
@@ -2826,6 +3007,12 @@
       }
     } else {
       updateStatus('disconnected', 'Reconnecting...');
+    }
+
+    if (document.visibilityState === 'hidden') {
+      // Wait for tab focus/visibilitychange instead of fighting another open tab in background
+      clearAutoReconnect();
+      return;
     }
 
     // Trigger instant UDP discovery and subnet sweep on connection drop
@@ -2855,6 +3042,7 @@
   }
 
   function onMainWsError() {
+    storeReviewHadError = true;
     state.connected = false;
     updateStatus('disconnected', 'Disconnected');
     const isNativeApp = !!window.AndroidApp || window.location.protocol === 'file:';
@@ -3173,6 +3361,12 @@
     } catch (e) {
       console.warn('Frame render error:', e);
     } finally {
+      // Pace ACKs strictly after client decode/paint so TCP send buffers never queue old frames
+      try {
+        if (screenWs && screenWs.readyState === WebSocket.OPEN) {
+          screenWs.send('a');
+        }
+      } catch (ackErr) {}
       if (nextFrameBuffer) {
         setTimeout(processNextScreenFrame, 0);
       } else {
@@ -4752,25 +4946,52 @@
     }
   }
 
+  function _getPairingTokenSafe() {
+    let tok = '';
+    try { tok = localStorage.getItem('pcdeck_token') || ''; } catch (e) {}
+    if (!tok) {
+      try {
+        const qp = new URLSearchParams(window.location.search);
+        tok = qp.get('token') || qp.get('t') || '';
+      } catch (e) {}
+    }
+    if (!tok && typeof document !== 'undefined' && document.cookie) {
+      const m = document.cookie.match(/(?:^|;\s*)pcdeck_token=([^;]+)/);
+      if (m && m[1]) tok = decodeURIComponent(m[1]);
+    }
+    return (tok || '').trim();
+  }
+
   function getPcApiUrl(endpoint) {
     let host = state.serverHost;
     let port = state.serverPort;
     if (!host) {
-      const saved = localStorage.getItem('pcdeck_ip') || '';
+      let saved = '';
+      try { saved = localStorage.getItem('pcdeck_ip') || ''; } catch (e) {}
       if (saved && saved.includes(':')) {
         const parts = saved.split(':');
         host = parts[0];
         port = parts[1];
       } else if (window.location.hostname && window.location.hostname !== '') {
         host = window.location.hostname;
-        port = window.location.port || '8000';
+        port = window.location.port || (window.location.protocol === 'https:' ? '8443' : '8000');
       } else {
         host = '127.0.0.1';
         port = '8000';
       }
     }
     const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-    return `http://${host}:${port || '8000'}${cleanEndpoint}`;
+    const isHttpsPage = window.location.protocol === 'https:';
+    const targetPort = isHttpsPage
+      ? ((window.location.port && window.location.port !== '') ? window.location.port : String(state.sslPort || '8443'))
+      : (port || '8000');
+    const httpProto = (isHttpsPage || String(targetPort) === '8443') ? 'https:' : 'http:';
+    let fullUrl = `${httpProto}//${host}:${targetPort}${cleanEndpoint}`;
+    const tok = _getPairingTokenSafe();
+    if (tok && !/[?&]token=/.test(fullUrl)) {
+      fullUrl += (fullUrl.includes('?') ? '&' : '?') + `token=${encodeURIComponent(tok)}`;
+    }
+    return fullUrl;
   }
 
   function loadFsPlaces() {
@@ -4895,55 +5116,55 @@
     function getFolderIcon(name) {
     const n = (name || '').toLowerCase().trim();
     if (n.includes('download')) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#00f2fe" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
     }
     if (n.includes('desktop')) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
     }
     if (n.includes('picture') || n.includes('photo') || n.includes('dcim') || n.includes('camera')) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#ff0844" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>';
     }
     if (n.includes('music') || n.includes('audio') || n.includes('sound')) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#b000ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
     }
     if (n.includes('video') || n.includes('movie')) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#ffb703" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>';
     }
-    return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#ffb703" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+    return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
   }
 
   function getFileIcon(ext) {
     ext = (ext || '').toLowerCase().trim();
     // Images & Graphics
     if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'tiff', 'svg', 'ai', 'psd', 'eps', 'drawio', 'ico', 'cur'].includes(ext)) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#00f2fe" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>';
     }
     // Videos
     if (['mp4', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv', 'm4v', '3gp', 'ts'].includes(ext)) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#ff3366" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>';
     }
     // Audio & Music
     if (['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma', 'opus', 'mid', 'midi', 'aiff'].includes(ext)) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#b000ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
     }
     // Documents & Office
     if (['pdf', 'doc', 'docx', 'odt', 'rtf', 'pages', 'txt', 'log', 'md', 'markdown', 'rst', 'nfo'].includes(ext)) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>';
     }
     // Spreadsheets & Data
     if (['xls', 'xlsx', 'csv', 'tsv', 'ods', 'numbers'].includes(ext)) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#00ff88" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><rect x="8" y="12" width="8" height="6"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><rect x="8" y="12" width="8" height="6"/></svg>';
     }
     // Code & Developer
     if (['py', 'pyw', 'ipynb', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'html', 'htm', 'css', 'scss', 'sass', 'less', 'json', 'yaml', 'yml', 'xml', 'toml', 'ini', 'cfg', 'conf', 'env', 'java', 'kt', 'kts', 'class', 'jar', 'c', 'cpp', 'cc', 'cxx', 'h', 'hpp', 'cs', 'go', 'rs', 'swift', 'sh', 'bat', 'cmd', 'ps1', 'bash', 'zsh', 'sql', 'db', 'sqlite', 'sqlite3', 'mdb'].includes(ext)) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#facc15" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
     }
     // Apps & Executables & Archives
     if (['apk', 'xapk', 'apks', 'exe', 'msi', 'iso', 'img', 'vmdk', 'dmg', 'zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'tgz'].includes(ext)) {
-      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>';
+      return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>';
     }
     // Generic Default File
-    return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>';
+    return '<svg class="fm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>';
   }
 
   function renderFilteredFsItems() {
@@ -6175,7 +6396,122 @@
       return;
     }
 
-    // Direct Browser Download Stream (bypasses RAM Blob limit to allow 5GB+ downloads)
+    // In mobile/desktop browsers: stream via fetch() + Blob only up to 64 MB to prevent WebKit/2 GB RAM tab OOM.
+    // Files > 64 MB hand off directly to native browser/HTTP download or Android APK storage streaming.
+    const matchedItem = (state.fsFiles || []).find(f => f && f.path === filePath);
+    const knownBytes = matchedItem ? Number(matchedItem.size_bytes || matchedItem.size || 0) : 0;
+    const isHttpsBrowser = window.location.protocol === 'https:';
+    const MAX_BROWSER_BLOB_BYTES = 64 * 1024 * 1024;
+    if (isHttpsBrowser && knownBytes > MAX_BROWSER_BLOB_BYTES) {
+      showToast('Files over 64 MB exceed HTTPS browser RAM limits — open on HTTP (:8000) or use the Android APK', 'warn');
+      hideTransferProgress(4000);
+      if (onDone) onDone();
+      return;
+    }
+    const canStreamToBlob = typeof fetch === 'function' && typeof Blob !== 'undefined' && knownBytes > 0 && knownBytes <= MAX_BROWSER_BLOB_BYTES;
+
+    if (canStreamToBlob) {
+      const startedAt = Date.now();
+      let receivedBytes = 0;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      fetch(downloadUrl, controller ? { signal: controller.signal } : undefined)
+        .then(async (resp) => {
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const totalHeader = Number(resp.headers.get('Content-Length') || knownBytes || 0);
+          if (totalHeader > MAX_BROWSER_BLOB_BYTES) {
+            if (controller) controller.abort();
+            throw new Error('File exceeds 64 MB browser memory cap');
+          }
+          const mimeType = resp.headers.get('Content-Type') || 'application/octet-stream';
+          const reader = resp.body && typeof resp.body.getReader === 'function' ? resp.body.getReader() : null;
+          let finalBlob = null;
+
+          if (reader) {
+            const chunks = [];
+            let lastUiUpdate = 0;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                receivedBytes += value.byteLength;
+                if (receivedBytes > MAX_BROWSER_BLOB_BYTES) {
+                  if (controller) controller.abort();
+                  throw new Error('File exceeds 64 MB browser memory cap');
+                }
+                chunks.push(value);
+                const now = Date.now();
+                if (now - lastUiUpdate >= 120) {
+                  lastUiUpdate = now;
+                  const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+                  const speedMbps = ((receivedBytes / (1024 * 1024)) / elapsedSec).toFixed(1);
+                  const pct = totalHeader > 0 ? Math.min(99, Math.round((receivedBytes / totalHeader) * 100)) : 50;
+                  showTransferProgress({
+                    badge: isBatch ? `[${fileIndex}/${totalFiles}]` : 'DOWNLOADING',
+                    badgeClass: 'badge-download',
+                    filename: fileName,
+                    percent: pct,
+                    status: `Receiving "${fileName}" (${(receivedBytes / (1024 * 1024)).toFixed(1)} MB)...`,
+                    speed: `${speedMbps} MB/s`,
+                    isDownload: true
+                  });
+                }
+              }
+            }
+            finalBlob = new Blob(chunks, { type: mimeType });
+          } else {
+            finalBlob = await resp.blob();
+            receivedBytes = finalBlob.size;
+          }
+
+          const blobUrl = URL.createObjectURL(finalBlob);
+          const a = document.createElement('a');
+          a.style.display = 'none';
+          a.href = blobUrl;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => {
+            if (a.parentNode) a.parentNode.removeChild(a);
+            try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+          }, 60000);
+
+          const totalSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+          const avgMbps = ((receivedBytes / (1024 * 1024)) / totalSec).toFixed(1);
+          showTransferProgress({
+            badge: 'SAVED',
+            badgeClass: 'badge-success',
+            filename: fileName,
+            percent: 100,
+            status: `Downloaded "${fileName}"`,
+            speed: `${avgMbps} MB/s`,
+            showOpenPhone: false,
+            isDownload: true
+          });
+          hideTransferProgress(4500);
+          if (onDone) onDone();
+        })
+        .catch((err) => {
+          console.warn('[Download] Fetch stream fallback to direct link:', err);
+          try {
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            a.href = downloadUrl;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => {
+              if (a.parentNode) a.parentNode.removeChild(a);
+            }, 1500);
+          } catch (e2) {
+            window.location.assign(downloadUrl);
+          }
+          hideTransferProgress(3000);
+          if (onDone) onDone();
+        });
+      return;
+    }
+
+    // Direct Browser Download Stream for huge files over HTTP (bypasses RAM limit for multi-GB files)
     try {
       const a = document.createElement('a');
       a.style.display = 'none';
@@ -6508,6 +6844,43 @@
     }
   }
 
+  let mediaBufferStallTimer = null;
+
+  function clearMediaBufferStallTimer() {
+    if (mediaBufferStallTimer) {
+      clearTimeout(mediaBufferStallTimer);
+      mediaBufferStallTimer = null;
+    }
+  }
+
+  function armMediaBufferStallTimer(streamUrl) {
+    clearMediaBufferStallTimer();
+    mediaBufferStallTimer = setTimeout(() => {
+      const videoEl = document.getElementById('media-stream-video');
+      const bufferOverlay = document.getElementById('media-buffering-overlay');
+      const bufferSpinner = document.getElementById('media-buffer-spinner');
+      const bufferText = document.getElementById('media-buffer-text');
+      const bufferSubtext = document.getElementById('media-buffer-subtext');
+      const fallbackBtn = document.getElementById('btn-media-open-external-overlay');
+      const httpRetryBtn = document.getElementById('btn-media-http-retry');
+      if (!videoEl || !bufferOverlay || bufferOverlay.style.display === 'none') return;
+      if (videoEl.readyState >= 3 && !videoEl.paused) {
+        bufferOverlay.style.display = 'none';
+        return;
+      }
+      if (bufferSpinner) bufferSpinner.style.display = 'none';
+      const isHttpsStream = typeof streamUrl === 'string' && streamUrl.startsWith('https://');
+      if (bufferText) bufferText.textContent = isHttpsStream ? 'HTTPS Blocked or Slow Video Stream' : 'Wi-Fi Stream Stalled / Slow Buffering';
+      if (bufferSubtext) {
+        bufferSubtext.textContent = isHttpsStream
+          ? 'Self-signed HTTPS often blocks browser video players. Switch to fast HTTP or open in VLC.'
+          : 'This codec or bitrate is taking too long in the browser. Open directly in VLC or MX Player.';
+      }
+      if (httpRetryBtn) httpRetryBtn.style.display = isHttpsStream ? 'inline-flex' : 'none';
+      if (fallbackBtn) fallbackBtn.style.display = 'inline-flex';
+    }, 6000);
+  }
+
   function openMediaPlayer(filePath, fileName, fileExt) {
     if (!filePath) return;
     vibrate(20);
@@ -6522,6 +6895,7 @@
     const bufferText = document.getElementById('media-buffer-text');
     const bufferSubtext = document.getElementById('media-buffer-subtext');
     const fallbackBtn = document.getElementById('btn-media-open-external-overlay');
+    const httpRetryBtn = document.getElementById('btn-media-http-retry');
     if (!modal || !videoEl) return;
 
     if (titleEl) titleEl.textContent = fileName || 'Media Stream';
@@ -6529,8 +6903,14 @@
     const extLower = ext.toLowerCase();
     if (codecInfo) codecInfo.textContent = `${ext || 'MEDIA'} • DIRECT WI-FI`;
 
-    const streamUrl = getPcApiUrl(`/api/fs/stream?path=${encodeURIComponent(filePath)}`);
-    const subUrl = getPcApiUrl(`/api/fs/subtitles?path=${encodeURIComponent(filePath)}`);
+    let streamUrl = getPcApiUrl(`/api/fs/stream?path=${encodeURIComponent(filePath)}`);
+    let subUrl = getPcApiUrl(`/api/fs/subtitles?path=${encodeURIComponent(filePath)}`);
+    if (window.AndroidApp && streamUrl.startsWith('https://')) {
+      const lanHost = state.serverHost || '127.0.0.1';
+      streamUrl = streamUrl.replace(/^https:\/\/[^/]+/, `http://${lanHost}:8000`);
+      subUrl = subUrl.replace(/^https:\/\/[^/]+/, `http://${lanHost}:8000`);
+    }
+    if (httpRetryBtn) httpRetryBtn.style.display = 'none';
 
     const audioExts = ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus', 'wma', 'alac', 'aiff'];
     const isAudio = audioExts.includes(extLower);
@@ -6617,15 +6997,17 @@
     videoEl.src = streamUrl;
     if (trackEl) trackEl.src = subUrl;
     try { videoEl.load(); } catch (e) {}
+    armMediaBufferStallTimer(streamUrl);
 
     const playPromise = videoEl.play();
     if (playPromise !== undefined) {
       playPromise.then(() => {
+        clearMediaBufferStallTimer();
         if (bufferOverlay) bufferOverlay.style.display = 'none';
         updateMediaPlayPauseUI();
       }).catch(err => {
         console.log('[MediaPlayer] Playback note:', err);
-        if (bufferOverlay) bufferOverlay.style.display = 'none';
+        if (videoEl.readyState >= 3 && bufferOverlay) bufferOverlay.style.display = 'none';
         updateMediaPlayPauseUI();
       });
     }
@@ -6634,6 +7016,7 @@
   }
 
   function closeMediaPlayer() {
+    clearMediaBufferStallTimer();
     const modal = document.getElementById('media-player-modal');
     const videoEl = document.getElementById('media-stream-video');
     const container = document.getElementById('media-video-container');
@@ -6859,11 +7242,35 @@
       };
     }
 
-    // External Player Buttons
+    // External Player & HTTP Retry Buttons
     const extTopBtn = document.getElementById('btn-media-external-top');
     const extOverlayBtn = document.getElementById('btn-media-open-external-overlay');
+    const httpRetryBtn = document.getElementById('btn-media-http-retry');
     if (extTopBtn) extTopBtn.onclick = (e) => { if (e) e.stopPropagation(); openCurrentMediaInExternalPlayer(); };
     if (extOverlayBtn) extOverlayBtn.onclick = (e) => { if (e) e.stopPropagation(); openCurrentMediaInExternalPlayer(); };
+    if (httpRetryBtn) {
+      httpRetryBtn.onclick = (e) => {
+        if (e) e.stopPropagation();
+        if (!currentPlayingStreamUrl) return;
+        const lanHost = state.serverHost || window.location.hostname || '127.0.0.1';
+        const httpStreamUrl = currentPlayingStreamUrl.replace(/^https:\/\/[^/]+/, `http://${lanHost}:8000`);
+        if (window.location.protocol === 'https:') {
+          if (window.AndroidApp && typeof window.AndroidApp.openUrl === 'function') {
+            window.AndroidApp.openUrl(httpStreamUrl);
+          } else {
+            window.open(httpStreamUrl, '_blank');
+          }
+          return;
+        }
+        currentPlayingStreamUrl = httpStreamUrl;
+        if (videoEl) {
+          videoEl.src = httpStreamUrl;
+          videoEl.load();
+          videoEl.play().catch(() => {});
+          armMediaBufferStallTimer(httpStreamUrl);
+        }
+      };
+    }
 
     // Video Streaming State Listeners
     if (videoEl) {
@@ -6873,6 +7280,12 @@
       const bufferSubtext = document.getElementById('media-buffer-subtext');
       const fallbackBtn = document.getElementById('btn-media-open-external-overlay');
 
+      const hideBufferIfReady = () => {
+        clearMediaBufferStallTimer();
+        if (bufferOverlay) bufferOverlay.style.display = 'none';
+        if (httpRetryBtn) httpRetryBtn.style.display = 'none';
+      };
+
       videoEl.addEventListener('waiting', () => {
         if (bufferOverlay) {
           bufferOverlay.style.display = 'flex';
@@ -6880,25 +7293,49 @@
           if (bufferText) bufferText.textContent = 'Buffering Wi-Fi stream...';
           if (bufferSubtext) bufferSubtext.textContent = 'Direct streaming from PC';
           if (fallbackBtn) fallbackBtn.style.display = 'none';
+          armMediaBufferStallTimer(currentPlayingStreamUrl);
         }
       });
 
+      videoEl.addEventListener('stalled', () => {
+        armMediaBufferStallTimer(currentPlayingStreamUrl);
+      });
+
       videoEl.addEventListener('playing', () => {
-        if (bufferOverlay) bufferOverlay.style.display = 'none';
+        hideBufferIfReady();
         updateMediaPlayPauseUI();
       });
 
+      videoEl.addEventListener('loadeddata', () => {
+        if (!videoEl.paused || videoEl.readyState >= 2) hideBufferIfReady();
+      });
+
       videoEl.addEventListener('canplay', () => {
-        if (bufferOverlay && !videoEl.paused) bufferOverlay.style.display = 'none';
+        if (!videoEl.paused || videoEl.readyState >= 3) hideBufferIfReady();
+      });
+
+      videoEl.addEventListener('canplaythrough', hideBufferIfReady);
+      videoEl.addEventListener('seeked', hideBufferIfReady);
+      videoEl.addEventListener('timeupdate', () => {
+        if (bufferOverlay && bufferOverlay.style.display !== 'none' && !videoEl.paused && videoEl.currentTime > 0) {
+          hideBufferIfReady();
+        }
       });
 
       videoEl.addEventListener('error', (e) => {
         console.warn('[MediaPlayer] Video element error event:', videoEl.error);
+        clearMediaBufferStallTimer();
         if (bufferOverlay) {
           bufferOverlay.style.display = 'flex';
           if (bufferSpinner) bufferSpinner.style.display = 'none';
-          if (bufferText) bufferText.textContent = 'Playback Error (Unsupported Codec / Format)';
-          if (bufferSubtext) bufferSubtext.textContent = 'The browser engine cannot decode this media stream. Tap below to stream directly in VLC or MX Player.';
+          const isHttpsStream = typeof currentPlayingStreamUrl === 'string' && currentPlayingStreamUrl.startsWith('https://');
+          if (bufferText) bufferText.textContent = isHttpsStream ? 'HTTPS Certificate Blocked Video Playback' : 'Playback Error (Unsupported Codec / Format)';
+          if (bufferSubtext) {
+            bufferSubtext.textContent = isHttpsStream
+              ? 'Browser media player could not verify local HTTPS cert. Tap Retry HTTP or Open in VLC.'
+              : 'The browser engine cannot decode this media stream. Tap below to stream directly in VLC or MX Player.';
+          }
+          if (httpRetryBtn) httpRetryBtn.style.display = isHttpsStream ? 'inline-flex' : 'none';
           if (fallbackBtn) fallbackBtn.style.display = 'inline-flex';
         }
       });
@@ -7784,8 +8221,19 @@
     }
   }
 
+  let qrScannerOpen = false;
+
   function startQrScanner() {
     if (!el.qrScannerModal || !el.qrVideo) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (typeof window.openBrowserSslModal === 'function') {
+        window.openBrowserSslModal('camera', 'insecure');
+      } else {
+        showToast('Camera requires secure HTTPS in mobile browsers', 'warn');
+      }
+      return;
+    }
+    qrScannerOpen = true;
     el.qrScannerModal.classList.add('show');
     vibrate(25);
 
@@ -7805,33 +8253,28 @@
       if (qrLoader) qrLoader.classList.add('hidden');
     };
 
-    navigator.mediaDevices.getUserMedia(constraints).then((stream) => {
+    const attachQrStream = (stream) => {
+      if (!qrScannerOpen) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
       state.qrStream = stream;
       el.qrVideo.srcObject = stream;
       el.qrVideo.setAttribute('playsinline', 'true');
       el.qrVideo.onloadeddata = hideLoader;
       el.qrVideo.play().then(() => {
         hideLoader();
-        qrScanAnimationId = requestAnimationFrame(scanQrFrame);
+        if (qrScannerOpen) qrScanAnimationId = requestAnimationFrame(scanQrFrame);
       }).catch(() => {
         hideLoader();
-        qrScanAnimationId = requestAnimationFrame(scanQrFrame);
+        if (qrScannerOpen) qrScanAnimationId = requestAnimationFrame(scanQrFrame);
       });
-    }).catch((err) => {
+    };
+
+    navigator.mediaDevices.getUserMedia(constraints).then(attachQrStream).catch((err) => {
+      if (!qrScannerOpen) return;
       console.warn('Camera 720p constraints failed, trying default stream:', err);
-      navigator.mediaDevices.getUserMedia({ video: { facingMode: state.currentFacingMode } }).then((stream) => {
-        state.qrStream = stream;
-        el.qrVideo.srcObject = stream;
-        el.qrVideo.setAttribute('playsinline', 'true');
-        el.qrVideo.onloadeddata = hideLoader;
-        el.qrVideo.play().then(() => {
-          hideLoader();
-          qrScanAnimationId = requestAnimationFrame(scanQrFrame);
-        }).catch(() => {
-          hideLoader();
-          qrScanAnimationId = requestAnimationFrame(scanQrFrame);
-        });
-      }).catch((e2) => {
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: state.currentFacingMode } }).then(attachQrStream).catch((e2) => {
         console.error('Camera access error:', e2);
         showToast('Camera permission required to scan QR', 'error');
         stopQrScanner();
@@ -7840,6 +8283,7 @@
   }
 
   function stopQrScanner() {
+    qrScannerOpen = false;
     if (qrScanAnimationId) {
       cancelAnimationFrame(qrScanAnimationId);
       qrScanAnimationId = null;
@@ -8613,6 +9057,16 @@
     if (audioCtx && audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {});
     }
+    if (!window._pcdeckAudioGestureBound) {
+      window._pcdeckAudioGestureBound = true;
+      const resumeOnGesture = () => {
+        if (audioCtx && audioCtx.state === 'suspended' && (audioStreamActive || audioConnecting)) {
+          try { audioCtx.resume().catch(() => {}); } catch (e) {}
+        }
+      };
+      document.addEventListener('pointerdown', resumeOnGesture, { passive: true });
+      document.addEventListener('touchstart', resumeOnGesture, { passive: true });
+    }
     return audioCtx;
   }
 
@@ -8694,8 +9148,8 @@
         if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
         if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Stop Audio';
       } else {
-        el.btnToggleAudioStream.classList.remove('btn-pink');
-        el.btnToggleAudioStream.classList.add('btn-yellow');
+        el.btnToggleAudioStream.classList.remove('btn-pink', 'btn-yellow');
+        el.btnToggleAudioStream.classList.add('btn-lime');
         if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
         if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Listen to PC';
       }
@@ -8767,7 +9221,8 @@
 
     ensureAudioContext();
     if (audioCtx && audioCtx.state === 'suspended') {
-      try { await audioCtx.resume(); } catch (e) {}
+      // Non-blocking resume so WS connection opens immediately even before first tap
+      try { audioCtx.resume().catch(() => {}); } catch (e) {}
     }
 
     // stopAudioStream() zeroes the gain to silence instantly; restore it for the new session.
@@ -8778,24 +9233,26 @@
     }
 
     const host = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
-    const port = state.serverPort || (window.location.port && window.location.port !== '' ? window.location.port : '8000');
-    const storedToken = localStorage.getItem('pcdeck_token') || '';
+    const port = getActiveServerPort();
+    const storedToken = _getPairingTokenSafe();
     const tokenParam = storedToken ? `?token=${encodeURIComponent(storedToken)}` : '';
-    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsProto = (window.location.protocol === 'https:' || String(port) === '8443') ? 'wss:' : 'ws:';
     const audioWsUrl = `${wsProto}//${host}:${port}/ws/audio${tokenParam}`;
 
     try {
       // Ensure dedicated AudioWorklet thread is initialized BEFORE opening socket
       await initAudioPlayerEngine();
+      if (session !== audioSessionId || userManuallyStoppedAudio) return;
       const ws = new WebSocket(audioWsUrl);
       audioWs = ws;
       ws.binaryType = 'arraybuffer';
 
       ws.onopen = () => {
-        if (session !== audioSessionId) {
+        if (session !== audioSessionId || userManuallyStoppedAudio) {
           try { ws.close(); } catch (e) {}
           return;
         }
+        audioStreamActive = true;
         audioConnecting = false;
         updateAudioUi(true);
       };
@@ -8806,8 +9263,10 @@
         if (typeof event.data === 'string') {
           if (event.data.startsWith('cfg,')) {
             const parts = event.data.split(',');
-            audioSampleRate = parseInt(parts[1] || '48000', 10);
-            audioChannels = parseInt(parts[2] || '2', 10);
+            const parsedRate = parseInt(parts[1] || '48000', 10);
+            const parsedCh = parseInt(parts[2] || '2', 10);
+            audioSampleRate = (Number.isFinite(parsedRate) && parsedRate >= 8000) ? parsedRate : 48000;
+            audioChannels = (parsedCh === 1 || parsedCh === 2) ? parsedCh : 2;
             if (audioWorkletReady && audioWorkletNode) {
               try {
                 audioWorkletNode.port.postMessage({ type: 'cfg', sampleRate: audioSampleRate, channels: audioChannels });
@@ -8834,6 +9293,7 @@
       ws.onclose = () => {
         if (session !== audioSessionId) return;
         audioConnecting = false;
+        if (html5AudioFallback) return;
         if (audioStreamActive && !userManuallyStoppedAudio) {
           stopAudioStream(true);
         }
@@ -8859,7 +9319,7 @@
     ensureAudioContext();
     if (!audioCtx) return;
     if (audioCtx.state === 'suspended') {
-      try { await audioCtx.resume(); } catch (e) {}
+      try { audioCtx.resume().catch(() => {}); } catch (e) {}
     }
 
     if (audioWorkletNode) {
@@ -8880,8 +9340,9 @@
       ];
       if (window.location.protocol.startsWith('http')) {
         const host = state.serverHost || window.location.hostname || '127.0.0.1';
-        const port = state.serverPort || window.location.port || '8000';
-        moduleCandidates.push(`http://${host}:${port}/audio-worklet-processor.js`);
+        const port = getActiveServerPort();
+        const httpProto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+        moduleCandidates.push(`${httpProto}//${host}:${port}/audio-worklet-processor.js`);
       }
 
       for (const candidate of moduleCandidates) {
@@ -8917,12 +9378,12 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
     this.currentRateMult = 1.0;
     this.targetRateMult = 1.0;
 
-    this.TARGET_BUFFER_MS = 100;
-    this.DEADBAND_LOW_MS = 75;
-    this.DEADBAND_HIGH_MS = 135;
-    this.PREBUFFER_THRESHOLD_MS = 90;
-    this.REBUFFER_THRESHOLD_MS = 60;
-    this.MAX_CEILING_MS = 240;
+    this.TARGET_BUFFER_MS = 45;
+    this.DEADBAND_LOW_MS = 30;
+    this.DEADBAND_HIGH_MS = 65;
+    this.PREBUFFER_THRESHOLD_MS = 40;
+    this.REBUFFER_THRESHOLD_MS = 28;
+    this.MAX_CEILING_MS = 110;
 
     this.port.onmessage = (event) => {
       const msg = event.data;
@@ -9130,10 +9591,10 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         const baseRatio = srcRate / hwRate;
         const bufferedMs = (audioRingAvailable / srcRate) * 1000;
 
-        // 1. Initial Startup (90ms) / Re-buffer (60ms)
+        // 1. Initial Startup (40ms) / Re-buffer (28ms)
         const neededThreshold = isAudioPrebuffering ? 
-          Math.round(srcRate * 0.090) : 
-          Math.round(srcRate * 0.060);
+          Math.round(srcRate * 0.040) : 
+          Math.round(srcRate * 0.028);
 
         if (isAudioPrebuffering) {
           if (audioRingAvailable < neededThreshold) {
@@ -9162,20 +9623,20 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
           return;
         }
 
-        // 3. Ceiling Safety: Drain stale backlog (>240ms)
-        if (bufferedMs > 240) {
-          const excess = audioRingAvailable - Math.round(srcRate * 0.100);
+        // 3. Ceiling Safety: Drain stale backlog (>110ms)
+        if (bufferedMs > 110) {
+          const excess = audioRingAvailable - Math.round(srcRate * 0.045);
           if (excess > 0) {
             audioRingReadPos = (audioRingReadPos + excess) % AUDIO_RING_BUFFER_SIZE;
             audioRingAvailable -= excess;
           }
         }
 
-        // 4. Smooth Phase-Locked Loop (PLL) Drift Tracking with Deadband [75ms, 135ms]
-        if (bufferedMs > 135) {
-          audioTargetRateMult = 1.0 + Math.min(0.012, (bufferedMs - 135) * 0.00015);
-        } else if (bufferedMs < 75) {
-          audioTargetRateMult = 1.0 - Math.min(0.012, (75 - bufferedMs) * 0.00015);
+        // 4. Smooth Phase-Locked Loop (PLL) Drift Tracking with Deadband [30ms, 65ms]
+        if (bufferedMs > 65) {
+          audioTargetRateMult = 1.0 + Math.min(0.015, (bufferedMs - 65) * 0.00025);
+        } else if (bufferedMs < 30) {
+          audioTargetRateMult = 1.0 - Math.min(0.015, (30 - bufferedMs) * 0.00025);
         } else {
           audioTargetRateMult = 1.0;
         }
@@ -9290,7 +9751,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     html5AudioFallback = null;
 
     const host = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
-    const port = state.serverPort || (window.location.port && window.location.port !== '' ? window.location.port : '8000');
+    const port = getActiveServerPort();
     const httpProto = window.location.protocol === 'https:' ? 'https:' : 'http:';
     const streamUrl = `${httpProto}//${host}:${port}/api/audio/stream.wav?t=${Date.now()}`;
     const element = new Audio(streamUrl);
@@ -9368,75 +9829,351 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
      PCDeck Pro - Official Lemon Squeezy License API Engine & Chroma Themes
      ========================================================================== */
 
-  window.isProUnlocked = function() {
+  let proPreviewActive = false;
+  let proPreviewEndsAt = 0;
+  let proPreviewInterval = null;
+  let prePreviewTheme = null;
+  let prePreviewFps = 30;
+  let previewAeroEnabled = false;
+
+  function hasPermanentProLicense() {
     return localStorage.getItem('pcdeck_pro_active') === 'true' || window.serverProActive === true;
+  }
+
+  function isProPreviewRunning() {
+    return proPreviewActive && Date.now() < proPreviewEndsAt;
+  }
+
+  window.isProUnlocked = function() {
+    return hasPermanentProLicense() || isProPreviewRunning();
   };
 
-  function isWesternTier1User() {
-    try {
-      // 1. Android native device country
-      if (window.AndroidApp && typeof window.AndroidApp.getDeviceCountry === 'function') {
-        const country = (window.AndroidApp.getDeviceCountry() || '').trim().toUpperCase();
-        if (country) {
-          const westernCountries = ['US', 'CA', 'GB', 'AU', 'NZ', 'DE', 'FR', 'IT', 'ES', 'NL', 'SE', 'NO', 'DK', 'FI', 'CH', 'AT', 'BE', 'IE', 'LU', 'JP'];
-          return westernCountries.includes(country);
-        }
-      }
+  let previewPopoverOpen = false;
 
-      // 2. Timezone identification
-      const tz = (typeof Intl !== 'undefined' && Intl.DateTimeFormat) ? (Intl.DateTimeFormat().resolvedOptions().timeZone || '') : '';
-      const westernPrefixes = [
-        'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
-        'America/Phoenix', 'America/Anchorage', 'America/Honolulu', 'America/Detroit',
-        'America/Indiana', 'America/Boise', 'America/Toronto', 'America/Vancouver',
-        'America/Montreal', 'America/Edmonton', 'America/Winnipeg', 'America/Halifax',
-        'Europe/London', 'Europe/Dublin', 'Europe/Berlin', 'Europe/Paris',
-        'Europe/Amsterdam', 'Europe/Brussels', 'Europe/Madrid', 'Europe/Rome',
-        'Europe/Vienna', 'Europe/Zurich', 'Europe/Stockholm', 'Europe/Oslo',
-        'Europe/Copenhagen', 'Europe/Helsinki', 'Europe/Lisbon', 'Europe/Luxembourg',
-        'Australia/', 'Pacific/Auckland', 'Asia/Tokyo'
-      ];
-      if (westernPrefixes.some(prefix => tz.startsWith(prefix))) {
-        return true;
-      }
+  function formatPreviewCountdown(secLeft) {
+    const mins = Math.floor(secLeft / 60);
+    const secs = secLeft % 60;
+    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+  }
 
-      // 3. Fallback: Browser language + timezone offset check
-      const lang = (navigator.languages && navigator.languages[0]) || navigator.language || '';
-      const westernLocales = ['en-US', 'en-CA', 'en-GB', 'en-AU', 'en-NZ', 'de-DE', 'fr-FR', 'it-IT', 'es-ES', 'nl-NL'];
-      const offsetMinutes = new Date().getTimezoneOffset();
-      if (westernLocales.includes(lang) && offsetMinutes >= -120 && offsetMinutes <= 600) {
-        return true;
-      }
+  function updatePreviewBarUI() {
+    const fab = document.getElementById('pro-preview-fab');
+    const fabTime = document.getElementById('pro-preview-fab-time');
+    const popover = document.getElementById('pro-preview-popover');
+    const timerText = document.getElementById('pro-preview-timer-text');
+    const btnAeroBar = document.getElementById('btn-preview-apply-aero');
+    const btnAeroModal = document.getElementById('modal-btn-preview-aero');
+    const running = isProPreviewRunning() && !hasPermanentProLicense();
 
-      return false;
-    } catch (e) {
-      return false;
+    if (!running) previewPopoverOpen = false;
+    if (fab) {
+      fab.style.display = running ? 'flex' : 'none';
+      fab.classList.toggle('open', previewPopoverOpen);
+    }
+    if (popover) {
+      popover.style.display = (running && previewPopoverOpen) ? 'block' : 'none';
+    }
+    const cooldownDays = getPreviewCooldownDaysLeft();
+    const isPerm = hasPermanentProLicense();
+    if (btnAeroModal) {
+      btnAeroModal.style.display = isPerm ? 'none' : 'inline-flex';
+      if (!running && cooldownDays > 0) {
+        btnAeroModal.textContent = `Frutiger Aero (${cooldownDays}d cooldown)`;
+        btnAeroModal.disabled = true;
+        btnAeroModal.style.opacity = '0.55';
+      } else {
+        btnAeroModal.textContent = previewAeroEnabled ? 'Revert Frutiger Aero UI' : 'Try Frutiger Aero (3 min)';
+        btnAeroModal.disabled = false;
+        btnAeroModal.style.opacity = '';
+      }
+    }
+
+    const secLeft = running ? Math.max(0, Math.ceil((proPreviewEndsAt - Date.now()) / 1000)) : 0;
+    const formatted = formatPreviewCountdown(secLeft);
+    if (fabTime && running) {
+      fabTime.textContent = formatted;
+    }
+    if (timerText && running) {
+      timerText.textContent = `${formatted} left · 60 FPS & Pro tools active`;
+    }
+    const aeroLabel = previewAeroEnabled ? 'Revert Theme' : 'Enable Frutiger Aero UI';
+    if (btnAeroBar) {
+      btnAeroBar.textContent = aeroLabel;
+      btnAeroBar.classList.toggle('active', previewAeroEnabled);
     }
   }
+
+  window.toggleProPreviewPopover = function(forceState) {
+    if (!isProPreviewRunning()) {
+      previewPopoverOpen = false;
+      updatePreviewBarUI();
+      return;
+    }
+    previewPopoverOpen = typeof forceState === 'boolean' ? forceState : !previewPopoverOpen;
+    updatePreviewBarUI();
+  };
+
+  window.togglePreviewFrutigerAero = function() {
+    if (!hasPermanentProLicense() && !isProPreviewRunning()) {
+      const started = window.startProPreview();
+      if (!started && !isProPreviewRunning()) return;
+    }
+    if (!previewAeroEnabled) {
+      if (!prePreviewTheme) prePreviewTheme = document.body.getAttribute('data-theme') || 'default';
+      document.body.setAttribute('data-theme', 'aero');
+      if (typeof syncSystemThemeColorMeta === 'function') syncSystemThemeColorMeta();
+      previewAeroEnabled = true;
+      showToast('Frutiger Aero UI enabled for 3-min preview', 'info');
+    } else {
+      const restore = prePreviewTheme || 'default';
+      if (restore === 'default') {
+        document.body.removeAttribute('data-theme');
+      } else {
+        document.body.setAttribute('data-theme', restore);
+      }
+      if (typeof syncSystemThemeColorMeta === 'function') syncSystemThemeColorMeta();
+      previewAeroEnabled = false;
+      showToast('Restored previous theme', 'info');
+    }
+    updatePreviewBarUI();
+  };
+
+  window.stopProPreview = function(expired) {
+    if (proPreviewInterval) {
+      clearInterval(proPreviewInterval);
+      proPreviewInterval = null;
+    }
+    const wasActive = proPreviewActive;
+    proPreviewActive = false;
+    proPreviewEndsAt = 0;
+
+    if (mainWs && mainWs.readyState === WebSocket.OPEN) {
+      try { mainWs.send('pro_preview,0'); } catch (e) {}
+    }
+
+    if (!hasPermanentProLicense()) {
+      if (previewAeroEnabled || document.body.getAttribute('data-theme') === 'aero') {
+        const restore = prePreviewTheme || 'default';
+        if (restore === 'default') {
+          document.body.removeAttribute('data-theme');
+        } else {
+          document.body.setAttribute('data-theme', restore);
+        }
+        if (typeof syncSystemThemeColorMeta === 'function') syncSystemThemeColorMeta();
+      }
+      if (state.streamFps > 30) {
+        window.setStreamFps(30);
+      }
+    }
+    previewAeroEnabled = false;
+    previewPopoverOpen = false;
+    prePreviewTheme = null;
+    updatePreviewBarUI();
+    if (typeof updateProUI === 'function') updateProUI(false);
+
+    if (wasActive && expired && !hasPermanentProLicense()) {
+      showToast('3-minute Pro preview ended — back on Free plan', 'info');
+      window.openProUpgradeModal();
+    }
+  };
+
+  const PRO_PREVIEW_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000;
+  try { localStorage.removeItem('pcdeck_pro_preview_last_ts'); } catch (e) {}
+
+  function getPreviewCooldownDaysLeft() {
+    try {
+      const raw = parseInt(localStorage.getItem('pcdeck_pro_preview_ts_v2') || '0', 10);
+      if (!raw || Number.isNaN(raw)) return 0;
+      const rem = (raw + PRO_PREVIEW_COOLDOWN_MS) - Date.now();
+      return rem > 0 ? Math.ceil(rem / (24 * 60 * 60 * 1000)) : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  window.startProPreview = function() {
+    if (hasPermanentProLicense()) {
+      showToast('PCDeck Pro is already permanently unlocked', 'success');
+      return false;
+    }
+    const cooldownDays = getPreviewCooldownDaysLeft();
+    if (!isProPreviewRunning() && cooldownDays > 0) {
+      showToast(`3-min Pro preview used (available again in ${cooldownDays}d)`, 'info');
+      window.openProUpgradeModal();
+      return false;
+    }
+    if (proPreviewInterval) {
+      clearInterval(proPreviewInterval);
+      proPreviewInterval = null;
+    }
+    prePreviewTheme = document.body.getAttribute('data-theme') || 'default';
+    prePreviewFps = state.streamFps || 30;
+    previewAeroEnabled = false;
+    previewPopoverOpen = false;
+    proPreviewActive = true;
+    proPreviewEndsAt = Date.now() + 180000;
+    try { localStorage.setItem('pcdeck_pro_preview_ts_v2', String(Date.now())); } catch (e) {}
+
+    // Pre-warm Aero wallpaper into browser cache so toggling Frutiger Aero renders in 0ms
+    try {
+      const preloadImg = new Image();
+      preloadImg.src = 'aero_bg.webp';
+    } catch (e) {}
+
+    if (mainWs && mainWs.readyState === WebSocket.OPEN) {
+      try { mainWs.send('pro_preview,1'); } catch (e) {}
+    }
+
+    window.closeProUpgradeModal();
+    updatePreviewBarUI();
+    if (typeof updateProUI === 'function') updateProUI(false);
+
+    if (state.activeTab === 'tab-screen' && state.streamFps < 60 && typeof window.setStreamFps === 'function') {
+      window.setStreamFps(60);
+    }
+    showToast('3-min Pro Preview active — tap the right-side circle anytime for options', 'success');
+
+    proPreviewInterval = setInterval(() => {
+      if (!isProPreviewRunning() || hasPermanentProLicense()) {
+        window.stopProPreview(!hasPermanentProLicense());
+        return;
+      }
+      updatePreviewBarUI();
+    }, 500);
+    return true;
+  };
+
+  window.syncServerProPreview = function(remSec) {
+    const cleanRem = Math.max(0, Math.min(185, Number(remSec) || 0));
+    if (!cleanRem || hasPermanentProLicense()) return;
+    proPreviewActive = true;
+    proPreviewEndsAt = Date.now() + cleanRem * 1000;
+    try {
+      if (!localStorage.getItem('pcdeck_pro_preview_ts_v2')) {
+        localStorage.setItem('pcdeck_pro_preview_ts_v2', String(Date.now()));
+      }
+    } catch (e) {}
+    if (!proPreviewInterval) {
+      proPreviewInterval = setInterval(() => {
+        if (!isProPreviewRunning() || hasPermanentProLicense()) {
+          window.stopProPreview(!hasPermanentProLicense());
+          return;
+        }
+        updatePreviewBarUI();
+      }, 500);
+    }
+    updatePreviewBarUI();
+    if (typeof updateProUI === 'function') updateProUI(false);
+  };
 
   function updatePppBanner() {
-    try {
-      const proLocalPriceWrap = document.getElementById('pro-local-price-wrap');
-      const buyBtnText = document.getElementById('modal-btn-buy-pro-text');
+    const buyBtnText = document.getElementById('modal-btn-buy-pro-text');
+    if (buyBtnText) buyBtnText.textContent = 'Unlock Lifetime Pro — $4.99';
+  }
 
-      if (buyBtnText) buyBtnText.textContent = 'Unlock Lifetime Pro — $3.99';
+  const PRO_UPGRADE_CONTEXTS = {
+    fps: {
+      subtitle: 'Unlock smoother 60 FPS screen mirroring.',
+      highlight: 'fps'
+    },
+    webcam: {
+      subtitle: 'Unlock higher-quality 1080p webcam streaming.',
+      highlight: 'cam'
+    },
+    transfer: {
+      subtitle: 'Unlock full local Wi-Fi transfer speed.',
+      highlight: 'transfer'
+    },
+    customize: {
+      subtitle: 'Unlock premium customization and Gaming HUD.',
+      highlight: 'customize'
+    },
+    default: {
+      subtitle: 'Get more performance, better quality and additional control.',
+      highlight: ''
+    }
+  };
 
-      const isWestern = isWesternTier1User();
+  let proModalPrevFocus = null;
 
-      if (proLocalPriceWrap) {
-        // Show "Check your local price" option for ALL non-Western / PPP eligible regions
-        proLocalPriceWrap.style.display = isWestern ? 'none' : 'block';
+  function _getFocusableProModalEls(modal) {
+    if (!modal) return [];
+    const raw = modal.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])');
+    return Array.from(raw).filter((node) => {
+      const style = window.getComputedStyle ? window.getComputedStyle(node) : null;
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+      const panel = node.closest('#pro-key-entry-panel');
+      if (panel && panel.style.display === 'none') return false;
+      return true;
+    });
+  }
+
+  function _onProModalKeyDown(ev) {
+    const modal = document.getElementById('pro-upgrade-modal');
+    if (!modal || modal.style.display !== 'flex') return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      window.closeProUpgradeModal();
+      return;
+    }
+    if (ev.key === 'Tab') {
+      const focusables = _getFocusableProModalEls(modal);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (ev.shiftKey) {
+        if (document.activeElement === first || !modal.contains(document.activeElement)) {
+          ev.preventDefault();
+          last.focus();
+        }
+      } else {
+        if (document.activeElement === last || !modal.contains(document.activeElement)) {
+          ev.preventDefault();
+          first.focus();
+        }
       }
-    } catch (e) {
-      console.warn('[PPP] Locale check:', e);
     }
   }
 
-  window.openProUpgradeModal = function() {
+  window.openProUpgradeModal = function(options) {
     const modal = document.getElementById('pro-upgrade-modal');
     if (modal) {
       updatePppBanner();
+      const opts = (typeof options === 'string') ? { source: options } : ((options && typeof options === 'object') ? options : {});
+      const ctxKey = (opts.source && PRO_UPGRADE_CONTEXTS[opts.source]) ? opts.source : 'default';
+      const ctx = PRO_UPGRADE_CONTEXTS[ctxKey];
+
+      const subEl = document.getElementById('pro-modal-subtitle');
+      if (subEl) subEl.textContent = ctx.subtitle;
+
+      modal.querySelectorAll('[data-pro-feature]').forEach((row) => {
+        row.classList.toggle('is-highlighted', Boolean(ctx.highlight && row.getAttribute('data-pro-feature') === ctx.highlight));
+      });
+
+      const keyPanel = document.getElementById('pro-key-entry-panel');
+      const showKey = Boolean(opts.showKeyEntry);
+      if (keyPanel) {
+        keyPanel.style.display = showKey ? 'block' : 'none';
+      }
+
+      if (modal.style.display !== 'flex') {
+        proModalPrevFocus = document.activeElement;
+      }
       modal.style.display = 'flex';
+      document.body.classList.add('pro-modal-open');
+      document.addEventListener('keydown', _onProModalKeyDown);
+
+      setTimeout(() => {
+        if (showKey) {
+          const keyInput = document.getElementById('modal-pro-key-input');
+          if (keyInput) { keyInput.focus(); return; }
+        }
+        const buyBtn = document.getElementById('modal-btn-buy-pro');
+        const closeBtn = document.getElementById('modal-btn-close-pro-top');
+        const targetEl = buyBtn || closeBtn;
+        if (targetEl && typeof targetEl.focus === 'function') targetEl.focus();
+      }, 30);
+
       vibrate(20);
     }
   };
@@ -9444,6 +10181,12 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
   window.closeProUpgradeModal = function() {
     const modal = document.getElementById('pro-upgrade-modal');
     if (modal) modal.style.display = 'none';
+    document.body.classList.remove('pro-modal-open');
+    document.removeEventListener('keydown', _onProModalKeyDown);
+    if (proModalPrevFocus && typeof proModalPrevFocus.focus === 'function' && document.contains(proModalPrevFocus)) {
+      try { proModalPrevFocus.focus(); } catch (e) {}
+    }
+    proModalPrevFocus = null;
   };
 
   function showCelebrationModal() {
@@ -9458,40 +10201,88 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
   }
 
   function updateProUI(notifyServer) {
-    const isPro = window.isProUnlocked();
+    const isPerm = hasPermanentProLicense();
+    const isPreview = isProPreviewRunning() && !isPerm;
+    const isPro = isPerm || isPreview;
     if (window.AndroidApp && typeof window.AndroidApp.setProStatus === 'function') {
       try { window.AndroidApp.setProStatus(isPro); } catch (e) {}
     }
     const statusTitle = document.getElementById('settings-pro-status-title');
     const statusDesc = document.getElementById('settings-pro-status-desc');
+    const tierChip = document.getElementById('settings-pro-tier-chip');
+    const ctaRow = document.getElementById('settings-pro-cta-row');
+    const btnTry = document.getElementById('btn-try-pro-preview');
     const btnUpgrade = document.getElementById('btn-open-pro-upgrade');
     const keyRow = document.getElementById('settings-pro-key-row');
     const headerBadge = document.getElementById('header-pro-badge');
 
     if (headerBadge) {
+      headerBadge.textContent = isPreview ? 'PREVIEW' : 'PRO';
       headerBadge.style.display = isPro ? 'inline-block' : 'none';
     }
 
+    if (tierChip) {
+      tierChip.textContent = isPreview ? 'PREVIEW' : (isPerm ? 'PRO' : 'FREE');
+    }
+
     if (statusTitle) {
-      statusTitle.textContent = isPro ? 'PCDeck Pro (Active)' : 'Free Edition';
-      statusTitle.style.color = isPro ? '#ffd700' : '#fff';
+      statusTitle.textContent = isPreview ? 'PCDeck Pro (3-Min Preview)' : (isPerm ? 'PCDeck Pro (Active)' : 'Free Edition');
+      statusTitle.style.color = (isPreview || isPerm) ? 'var(--brand-emerald-text, #10b981)' : 'var(--text-main)';
     }
     if (statusDesc) {
       statusDesc.textContent = isPro ? '60/120 FPS High-Refresh Streaming, Custom HUD Mapper, Uncapped Bandwidth & OLED Themes Active' : 'Standard 30 FPS screen streaming, default controls & 10 MB/s file sharing';
     }
+    if (ctaRow) {
+      ctaRow.style.display = isPerm ? 'none' : 'flex';
+    }
+    const btnTryModal = document.getElementById('modal-btn-try-pro');
+    const cooldownDays = getPreviewCooldownDaysLeft();
+    if (btnTry) {
+      if (isPreview) {
+        btnTry.textContent = 'Preview Running...';
+        btnTry.disabled = true;
+      } else if (cooldownDays > 0 && !isPerm) {
+        btnTry.textContent = `Preview Used (${cooldownDays}d left)`;
+        btnTry.disabled = true;
+        btnTry.style.opacity = '0.55';
+      } else {
+        btnTry.textContent = 'Try Pro Free (3 min)';
+        btnTry.disabled = false;
+        btnTry.style.opacity = '';
+      }
+    }
+    if (btnTryModal) {
+      btnTryModal.style.display = isPerm ? 'none' : 'inline-flex';
+      if (isPreview) {
+        btnTryModal.textContent = 'Preview Running...';
+        btnTryModal.disabled = true;
+        btnTryModal.style.opacity = '0.55';
+      } else if (cooldownDays > 0) {
+        btnTryModal.textContent = `Free Preview (${cooldownDays}d cooldown)`;
+        btnTryModal.disabled = true;
+        btnTryModal.style.opacity = '0.55';
+      } else {
+        btnTryModal.textContent = 'Try Pro Free (3 min)';
+        btnTryModal.disabled = false;
+        btnTryModal.style.opacity = '';
+      }
+    }
     if (btnUpgrade) {
-      btnUpgrade.style.display = isPro ? 'none' : 'block';
+      btnUpgrade.style.display = isPerm ? 'none' : 'inline-flex';
     }
     if (keyRow) {
-      keyRow.style.display = isPro ? 'none' : 'flex';
+      keyRow.style.display = isPerm ? 'none' : 'flex';
     }
+    updatePreviewBarUI();
     if (notifyServer !== false && mainWs && mainWs.readyState === WebSocket.OPEN) {
       const authKey = localStorage.getItem('pcdeck_pro_license') || '';
       const authInst = localStorage.getItem('pcdeck_pro_instance_id') || '';
       if (authKey && authInst) {
         mainWs.send(`pro_auth,${authKey},${authInst}`);
+      } else if (isPreview) {
+        mainWs.send('pro_preview,1');
       } else {
-        mainWs.send(`pro_status,${isPro ? '1' : '0'}`);
+        mainWs.send(`pro_status,${isPerm ? '1' : '0'}`);
       }
     }
 
@@ -9627,7 +10418,24 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     return await activateDirectMobile(cleanKey);
   }
 
-  const VALID_CHROMA_THEMES = ['default', 'aero', 'y2k', 'crt', 'purple', 'oled'];
+  const VALID_CHROMA_THEMES = ['default', 'aero', 'y2k', 'crt', 'purple', 'oled', 'analog'];
+
+  function syncSystemThemeColorMeta() {
+    try {
+      const activeTheme = document.body.getAttribute('data-theme') || 'default';
+      const isLight = activeTheme === 'aero' || (activeTheme === 'default' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+      const col = isLight ? '#f6f8fa' : '#09090b';
+      document.querySelectorAll('meta[name="theme-color"]').forEach(m => m.setAttribute('content', col));
+    } catch (e) {}
+  }
+
+  if (window.matchMedia) {
+    try {
+      const mql = window.matchMedia('(prefers-color-scheme: light)');
+      if (mql.addEventListener) mql.addEventListener('change', syncSystemThemeColorMeta);
+      else if (mql.addListener) mql.addListener(syncSystemThemeColorMeta);
+    } catch (e) {}
+  }
 
   function applyChromaTheme(themeId) {
     if (!VALID_CHROMA_THEMES.includes(themeId)) {
@@ -9638,10 +10446,12 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       document.body.setAttribute('data-theme', themeId);
     }
     localStorage.setItem('pcdeck_chroma_theme', themeId);
+    syncSystemThemeColorMeta();
   }
 
   function initProEngine() {
     updateProUI();
+    syncSystemThemeColorMeta();
 
     // Restore saved theme
     let savedTheme = localStorage.getItem('pcdeck_chroma_theme') || 'default';
@@ -9655,28 +10465,15 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (sel) sel.value = savedTheme;
     }
 
-    // Corner Pro Notification Toast / Card (Bottom-Right)
-    let proCornerTimeout = null;
-    window.showProCornerCard = function() {
-      const card = document.getElementById('pro-corner-card');
-      if (card) {
-        card.classList.add('show');
-        vibrate(25);
-        if (proCornerTimeout) clearTimeout(proCornerTimeout);
-        proCornerTimeout = setTimeout(() => {
-          card.classList.remove('show');
-        }, 8000);
-      }
+    // Delegate any legacy corner-card callers directly to the unified upgrade modal
+    window.showProCornerCard = function(opts) {
+      window.openProUpgradeModal(opts || { source: 'customize' });
     };
 
-    window.hideProCornerCard = function() {
-      const card = document.getElementById('pro-corner-card');
-      if (card) card.classList.remove('show');
-      if (proCornerTimeout) clearTimeout(proCornerTimeout);
-    };
+    window.hideProCornerCard = function() {};
 
     window.openProWebsite = function() {
-      const checkoutUrl = 'https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&redirect_url=https://getpcdeck.com&singlePage=true';
+      const checkoutUrl = 'https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&redirect_url=https://getpcdeck.com&singlePage=true&showDiscounts=false';
       if (window.AndroidApp && typeof window.AndroidApp.openUrl === 'function') {
         window.AndroidApp.openUrl(checkoutUrl);
       } else {
@@ -9689,19 +10486,62 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
 
     // Modal buttons
     const btnOpenPro = document.getElementById('btn-open-pro-upgrade');
-    if (btnOpenPro) btnOpenPro.onclick = window.openProUpgradeModal;
+    if (btnOpenPro) btnOpenPro.onclick = () => window.openProUpgradeModal();
+
+    const proBackdropModal = document.getElementById('pro-upgrade-modal');
+    if (proBackdropModal) {
+      proBackdropModal.addEventListener('click', (ev) => {
+        if (ev.target === proBackdropModal) {
+          window.closeProUpgradeModal();
+        }
+      });
+    }
+
+    const btnTrySettings = document.getElementById('btn-try-pro-preview');
+    if (btnTrySettings) btnTrySettings.onclick = window.startProPreview;
+
+    const btnTryModal = document.getElementById('modal-btn-try-pro');
+    if (btnTryModal) btnTryModal.onclick = window.startProPreview;
+
+    const btnAeroModal = document.getElementById('modal-btn-preview-aero');
+    if (btnAeroModal) btnAeroModal.onclick = window.togglePreviewFrutigerAero;
+
+    const btnPreviewFab = document.getElementById('pro-preview-fab');
+    if (btnPreviewFab) btnPreviewFab.onclick = () => window.toggleProPreviewPopover();
+
+    const btnPreviewPopoverClose = document.getElementById('btn-preview-popover-close');
+    if (btnPreviewPopoverClose) btnPreviewPopoverClose.onclick = () => window.toggleProPreviewPopover(false);
+
+    document.addEventListener('pointerdown', (ev) => {
+      if (!previewPopoverOpen) return;
+      const pop = document.getElementById('pro-preview-popover');
+      const fab = document.getElementById('pro-preview-fab');
+      if (pop && pop.contains(ev.target)) return;
+      if (fab && fab.contains(ev.target)) return;
+      window.toggleProPreviewPopover(false);
+    }, { passive: true });
+
+    const btnAeroBar = document.getElementById('btn-preview-apply-aero');
+    if (btnAeroBar) btnAeroBar.onclick = window.togglePreviewFrutigerAero;
+
+    const btnBuyBar = document.getElementById('btn-preview-buy-now');
+    if (btnBuyBar) btnBuyBar.onclick = () => {
+      window.toggleProPreviewPopover(false);
+      window.openProUpgradeModal();
+    };
+
+    const btnStopBar = document.getElementById('btn-preview-stop');
+    if (btnStopBar) btnStopBar.onclick = () => window.stopProPreview(false);
 
     const btnClosePro = document.getElementById('modal-btn-close-pro');
     if (btnClosePro) btnClosePro.onclick = window.closeProUpgradeModal;
 
+    const btnCloseProTop = document.getElementById('modal-btn-close-pro-top');
+    if (btnCloseProTop) btnCloseProTop.onclick = window.closeProUpgradeModal;
+
     const btnBuyPro = document.getElementById('modal-btn-buy-pro');
     if (btnBuyPro) {
       btnBuyPro.onclick = window.openProWebsite;
-    }
-
-    const btnCheckLocalPrice = document.getElementById('btn-check-local-price');
-    if (btnCheckLocalPrice) {
-      btnCheckLocalPrice.onclick = window.openProWebsite;
     }
 
     const btnCloseCelebration = document.getElementById('btn-close-celebration');
@@ -9712,21 +10552,19 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       };
     }
 
-    // Corner Card Buttons
-    const btnCloseCorner = document.getElementById('btn-close-pro-corner');
-    if (btnCloseCorner) btnCloseCorner.onclick = window.hideProCornerCard;
-
-    const btnCornerBuy = document.getElementById('btn-corner-buy-pro');
-    if (btnCornerBuy) btnCornerBuy.onclick = () => {
-      window.hideProCornerCard();
-      window.openProWebsite();
-    };
-
-    const btnCornerModal = document.getElementById('btn-corner-open-modal');
-    if (btnCornerModal) btnCornerModal.onclick = () => {
-      window.hideProCornerCard();
-      window.openProUpgradeModal();
-    };
+    const btnToggleKeyEntry = document.getElementById('btn-toggle-pro-key-entry');
+    if (btnToggleKeyEntry) {
+      btnToggleKeyEntry.onclick = () => {
+        const panel = document.getElementById('pro-key-entry-panel');
+        if (!panel) return;
+        const willOpen = panel.style.display === 'none' || !panel.style.display;
+        panel.style.display = willOpen ? 'block' : 'none';
+        if (willOpen) {
+          const inp = document.getElementById('modal-pro-key-input');
+          if (inp) inp.focus();
+        }
+      };
+    }
 
     // Key activation from modal
     const btnActModal = document.getElementById('modal-btn-activate-key');
@@ -9754,7 +10592,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
           if (btn60) btn60.classList.remove('active');
           if (btn30) btn30.classList.add('active');
           if (selFps) selFps.value = '30';
-          window.openProUpgradeModal();
+          window.openProUpgradeModal({ source: 'fps' });
           showToast('60 FPS Ultra Streaming requires PCDeck Pro', 'warn');
           return;
         }
@@ -9787,7 +10625,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       selFps.onchange = () => {
         if ((selFps.value === '60' || selFps.value === '120') && !window.isProUnlocked()) {
           selFps.value = '30';
-          window.openProUpgradeModal();
+          window.openProUpgradeModal({ source: 'fps' });
           showToast('60 FPS High-Refresh Streaming requires PCDeck Pro', 'info');
           return;
         }
@@ -9836,6 +10674,9 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       const fpsGroup = document.getElementById('titlebar-fps-group');
       const camGroup = document.getElementById('titlebar-cam-group');
       const transferPill = document.getElementById('titlebar-transfer-group');
+      const tierGroup = document.getElementById('titlebar-tier-group');
+      const btnFreeTier = document.getElementById('btn-titlebar-tier-free');
+      const btnProTier = document.getElementById('btn-titlebar-tier-pro');
       const btnGameHud = document.getElementById('btn-screen-gamepad-hud');
       const btnHeaderGp = document.getElementById('btn-header-gamepad');
 
@@ -9850,6 +10691,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (fpsGroup) fpsGroup.style.display = 'none';
       if (camGroup) camGroup.style.display = 'none';
       if (transferPill) transferPill.style.display = 'none';
+      if (tierGroup) tierGroup.style.display = 'none';
 
       // Contextually display relevant actions strictly per tab:
       if (activeTab === 'tab-screen') {
@@ -9865,9 +10707,26 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         // File sharing: Fast File Transfer / Turbo
         if (transferPill) transferPill.style.display = 'inline-flex';
         syncTransferSpeedButtons();
+      } else if (activeTab === 'tab-trackpad' || activeTab === 'tab-keyboard') {
+        // Trackpad & Keys: Free / Pro segmented indicator matching Screen & Media tabs
+        const isPro = typeof window.isProUnlocked === 'function' ? window.isProUnlocked() : false;
+        if (tierGroup) tierGroup.style.display = 'inline-flex';
+        if (btnFreeTier) {
+          btnFreeTier.classList.toggle('active', !isPro);
+          btnFreeTier.onclick = () => showToast(isPro ? 'Pro tools unlocked across all tabs' : 'Free Plan active: Trackpad & Keys included', 'info');
+        }
+        if (btnProTier) {
+          btnProTier.classList.toggle('active', isPro);
+          btnProTier.textContent = isProPreviewRunning() ? 'Pro (Try)' : 'Pro';
+          btnProTier.onclick = () => {
+            if (isPro) {
+              showToast(isProPreviewRunning() ? '3-min Pro Preview active!' : 'PCDeck Pro Active', 'success');
+            } else if (typeof window.openProUpgradeModal === 'function') {
+              window.openProUpgradeModal({ source: 'customize' });
+            }
+          };
+        }
       }
-      // On tab-keys, tab-trackpad, and tab-settings, context actions remain hidden
-      // giving maximum clean touch surface and zero irrelevant clutter!
     };
 
     // Kinetic Fast Transfer Pill Sync & Toggle
@@ -9903,7 +10762,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       transferPill.onclick = () => {
         vibrate(20);
         if (!window.isProUnlocked()) {
-          window.openProUpgradeModal();
+          window.openProUpgradeModal({ source: 'transfer' });
           showToast('Uncapped Gigabit LAN File Bandwidth requires PCDeck Pro', 'warn');
           return;
         }
@@ -9918,7 +10777,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (speedVal === 'turbo') {
         if (!window.isProUnlocked()) {
           if (selSpeed) selSpeed.value = 'standard';
-          window.openProUpgradeModal();
+          window.openProUpgradeModal({ source: 'transfer' });
           showToast('Uncapped Gigabit LAN File Bandwidth requires PCDeck Pro', 'warn');
           syncTransferSpeedButtons();
           return;
@@ -9957,7 +10816,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       selSpeed.onchange = () => {
         if (selSpeed.value === 'turbo' && !window.isProUnlocked()) {
           selSpeed.value = 'standard';
-          window.openProUpgradeModal();
+          window.openProUpgradeModal({ source: 'transfer' });
           showToast('Uncapped LAN File Bandwidth requires PCDeck Pro', 'info');
           syncTransferSpeedButtons();
           return;
@@ -9974,15 +10833,15 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         if (val !== 'default' && !window.isProUnlocked()) {
           selTheme.value = 'default';
           applyChromaTheme('default');
-          window.showProCornerCard();
+          window.openProUpgradeModal({ source: 'customize' });
           showToast('Custom Aesthetic Themes require PCDeck Pro', 'info');
         } else {
           applyChromaTheme(val);
           const themeNames = {
-            'default': 'Cyber Cyan',
+            'default': 'Default',
             'aero': 'Frutiger Aero',
             'y2k': 'Y2K Chrome',
-            'crt': 'Cool Niece',
+            'crt': 'Cool Niche',
             'purple': 'Synthwave',
             'gold': 'Solar Gold',
             'analog': 'Industrial Analog',
@@ -10608,7 +11467,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (editing && (!window.isProUnlocked || !window.isProUnlocked())) {
         vibrate(25);
         if (typeof window.openProUpgradeModal === 'function') {
-          window.openProUpgradeModal();
+          window.openProUpgradeModal({ source: 'customize' });
         }
         if (typeof showToast === 'function') {
           showToast('Custom Gamepad Layout Designer requires PCDeck Pro', 'warn');
@@ -10636,7 +11495,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         if (!window.isProUnlocked || !window.isProUnlocked()) {
           vibrate(25);
           if (typeof window.openProUpgradeModal === 'function') {
-            window.openProUpgradeModal();
+            window.openProUpgradeModal({ source: 'customize' });
           }
           if (typeof showToast === 'function') {
             showToast('Custom Gamepad Layout Designer requires PCDeck Pro', 'warn');
@@ -11538,15 +12397,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       window.addEventListener('mouseup', onWindowMouseUp);
     };
 
-    base.addEventListener('pointerdown', handlePointerDown);
     zone.addEventListener('pointerdown', handlePointerDown);
-    thumb.addEventListener('pointerdown', handlePointerDown);
-    base.addEventListener('touchstart', handleTouchStart, { passive: false });
-    zone.addEventListener('touchstart', handleTouchStart, { passive: false });
-    thumb.addEventListener('touchstart', handleTouchStart, { passive: false });
-    base.addEventListener('mousedown', handleMouseDown);
-    zone.addEventListener('mousedown', handleMouseDown);
-    thumb.addEventListener('mousedown', handleMouseDown);
   }
 }
 
@@ -11556,9 +12407,8 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
   let gyroEngine = null;
 
   function initGyroSuperEngine() {
-    // Config from localStorage
-    const savedConfig = localStorage.getItem('pcdeck_gyro_config');
-    const config = savedConfig ? JSON.parse(savedConfig) : {
+    // Config from localStorage (guarded against Private Browsing / corrupt JSON)
+    const defaultGyroConfig = {
       enabled: true,
       mode: 'steer',       // 'steer' | 'aim' | 'mouse'
       trigger: 'always',   // 'always' | 'ads'
@@ -11568,6 +12418,14 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       invertX: false,
       invertY: false
     };
+    let parsedGyroConfig = null;
+    try {
+      const savedConfig = localStorage.getItem('pcdeck_gyro_config');
+      if (savedConfig) parsedGyroConfig = JSON.parse(savedConfig);
+    } catch (e) {}
+    const config = (parsedGyroConfig && typeof parsedGyroConfig === 'object')
+      ? Object.assign({}, defaultGyroConfig, parsedGyroConfig)
+      : defaultGyroConfig;
 
     let isRunning = false;
     let isAdsPressed = false;
@@ -12292,7 +13150,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (!window.isProUnlocked || !window.isProUnlocked()) {
         vibrate(25);
         if (typeof window.openProUpgradeModal === 'function') {
-          window.openProUpgradeModal();
+          window.openProUpgradeModal({ source: 'customize' });
         }
         if (typeof showToast === 'function') {
           showToast('Custom HUD Key Mapping & Designer requires PCDeck Pro', 'warn');
@@ -12332,7 +13190,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         } else {
           if (!window.isProUnlocked || !window.isProUnlocked()) {
             if (typeof window.openProUpgradeModal === 'function') {
-              window.openProUpgradeModal();
+              window.openProUpgradeModal({ source: 'customize' });
             }
             if (typeof showToast === 'function') {
               showToast('Custom HUD Key Mapping & Designer requires PCDeck Pro', 'warn');
@@ -12534,7 +13392,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         vibrate(15);
         if (!window.isProUnlocked || !window.isProUnlocked()) {
           if (typeof window.openProUpgradeModal === 'function') {
-            window.openProUpgradeModal();
+            window.openProUpgradeModal({ source: 'customize' });
           }
           if (typeof showToast === 'function') {
             showToast('Custom Key Mapping requires PCDeck Pro', 'warn');
@@ -12916,8 +13774,9 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     if (btnUpdateApk) {
       btnUpdateApk.onclick = () => {
         const host = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
-        const port = state.serverPort || 8000;
-        const apkUrl = `http://${host}:${port}/PCDeck.apk`;
+        const rawPort = String(state.serverPort || '8000');
+        const httpPort = (rawPort === String(state.sslPort || '8443')) ? '8000' : rawPort;
+        const apkUrl = `http://${host}:${httpPort}/PCDeck.apk`;
         showToast(`Downloading and installing PCDeck v${CURRENT_APP_VERSION_NAME} update...`, 'info', '⬇️');
         if (window.AndroidApp && typeof window.AndroidApp.downloadAndInstallApk === 'function') {
           window.AndroidApp.downloadAndInstallApk(apkUrl);
@@ -12999,9 +13858,12 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
 
       // 2. Browser WebAudio Fallback
       try {
+        if (!window.AndroidApp && !window.isSecureContext && window.location.protocol !== 'https:') {
+          openBrowserSslModal('mic', 'insecure');
+          return;
+        }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          showToast('Microphone not supported or blocked in this browser', 'error');
-          openBrowserSslModal('mic');
+          openBrowserSslModal('mic', 'unsupported');
           return;
         }
 
@@ -13059,12 +13921,15 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         const pcmData = new Int16Array(2048);
         scriptNode.onaudioprocess = (e) => {
           if (!micActive || micMuted || !micWs || micWs.readyState !== WebSocket.OPEN) return;
+          if (micWs.bufferedAmount > 65536) return;
           const input = e.inputBuffer.getChannelData(0);
           for (let i = 0; i < input.length; i++) {
             let s = Math.max(-1, Math.min(1, input[i]));
             pcmData[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
           }
-          micWs.send(pcmData.buffer);
+          try {
+            micWs.send(pcmData.buffer);
+          } catch (err) {}
         };
 
         micGainNode.connect(scriptNode);
@@ -13117,8 +13982,8 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
               }, 800);
             }
           } else {
-            showToast('Mic Denied: Tap Lock/Shield icon in address bar to Allow Mic', 'error', '🎤');
-            openBrowserSslModal('mic');
+            showToast('Mic permission blocked — see quick steps to allow', 'warn');
+            openBrowserSslModal('mic', 'denied');
           }
         } else {
           showToast('Mic Access Denied: ' + msg, 'error', '🎤');
@@ -13135,8 +14000,22 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         micMediaStream.getTracks().forEach(t => t.stop());
         micMediaStream = null;
       }
+      if (micProcessorNode) {
+        try {
+          micProcessorNode.onaudioprocess = null;
+          micProcessorNode.disconnect();
+        } catch (e) {}
+        micProcessorNode = null;
+      }
+      if (micGainNode) {
+        try { micGainNode.disconnect(); } catch (e) {}
+        micGainNode = null;
+      }
       if (micAudioContext) {
-        micAudioContext.close();
+        try {
+          const p = micAudioContext.close();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (e) {}
         micAudioContext = null;
       }
       if (micWs) {
@@ -13169,7 +14048,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         stopMic();
       } else {
         if (!window.AndroidApp && !window.isSecureContext && window.location.protocol !== 'https:') {
-          openBrowserSslModal('mic');
+          openBrowserSslModal('mic', 'insecure');
           return;
         }
         startMic();
@@ -13349,7 +14228,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         if (!window.isProUnlocked || !window.isProUnlocked()) {
           if (typeof vibrate === 'function') vibrate(25);
           if (typeof window.openProUpgradeModal === 'function') {
-            window.openProUpgradeModal();
+            window.openProUpgradeModal({ source: 'webcam' });
           }
           if (typeof showToast === 'function') {
             showToast('1080p 60 FPS HD Webcam requires PCDeck Pro', 'warn');
@@ -13373,7 +14252,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         if (targetRes === 1080 && (!window.isProUnlocked || !window.isProUnlocked())) {
           if (typeof vibrate === 'function') vibrate(25);
           if (typeof window.openProUpgradeModal === 'function') {
-            window.openProUpgradeModal();
+            window.openProUpgradeModal({ source: 'webcam' });
           }
           if (typeof showToast === 'function') {
             showToast('1080p 60 FPS HD Webcam requires PCDeck Pro', 'warn');
@@ -13395,9 +14274,12 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
 
     async function startCam() {
       try {
+        if (!window.AndroidApp && !window.isSecureContext && window.location.protocol !== 'https:') {
+          openBrowserSslModal('camera', 'insecure');
+          return;
+        }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          showToast('Camera not supported or blocked in this browser', 'error');
-          openBrowserSslModal('camera');
+          openBrowserSslModal('camera', 'unsupported');
           return;
         }
 
@@ -13462,9 +14344,23 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         }
 
         if (videoPreview) {
+          videoPreview.muted = true;
           videoPreview.style.display = 'block';
           videoPreview.srcObject = stream;
-          videoPreview.play();
+          const playPromise = videoPreview.play();
+          if (playPromise && typeof playPromise.catch === 'function') playPromise.catch(() => {});
+        }
+        // Enabling webcam hardware on mobile Chrome/Safari HTTPS often pauses AudioContext; resume PC audio cleanly
+        if (audioCtx && audioCtx.state === 'suspended') {
+          try { audioCtx.resume().catch(() => {}); } catch (e) {}
+        }
+        if (audioStreamActive) {
+          if (audioGainNode && audioCtx && audioCtx.state !== 'closed') {
+            try { audioGainNode.gain.setValueAtTime(state.audioVolume || 1.0, audioCtx.currentTime); } catch (e) {}
+          }
+          if (!audioWs || audioWs.readyState !== WebSocket.OPEN) {
+            try { startAudioStream(); } catch (e) {}
+          }
         }
         if (placeholder) placeholder.style.display = 'none';
         if (liveBadge) liveBadge.style.display = 'inline-flex';
@@ -13609,8 +14505,8 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
               setTimeout(() => { window.AndroidApp.openAppPermissionsSettings(); }, 800);
             }
           } else {
-            showToast('Camera Denied: Tap Lock/Shield icon in address bar to Allow Camera', 'error', '📷');
-            openBrowserSslModal('camera');
+            showToast('Camera permission blocked — see quick steps to allow', 'warn');
+            openBrowserSslModal('camera', 'denied');
           }
         } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
           showToast('No camera hardware detected on this device', 'error', '📷');
@@ -13718,13 +14614,17 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       };
     }
 
-    // Adapt camera button & badge if accessed via insecure browser context
+    // Adapt camera button, placeholder & badge if accessed via insecure browser context
     if (!window.AndroidApp && !window.isSecureContext && window.location.protocol !== 'https:') {
       const camBtnText = document.getElementById('cam-btn-text');
       if (camBtnText) camBtnText.textContent = 'Enable Camera (HTTPS)';
       if (statusBadge) {
         statusBadge.className = 'mini-status-chip offline';
         statusBadge.textContent = 'HTTPS REQ';
+      }
+      const placeholderSub = placeholder ? placeholder.querySelector('.cam-placeholder-sub') : null;
+      if (placeholderSub) {
+        placeholderSub.textContent = 'Mobile browsers need local HTTPS for camera (tap below for safe guide)';
       }
     }
 
@@ -13734,7 +14634,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         stopCam();
       } else {
         if (!window.AndroidApp && !window.isSecureContext && window.location.protocol !== 'https:') {
-          openBrowserSslModal('camera');
+          openBrowserSslModal('camera', 'insecure');
           return;
         }
         startCam();
@@ -13758,36 +14658,220 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
   // =========================================================================
   // SECURE BROWSER SSL/HTTPS ONBOARDING MODAL CONTROLLER
   // =========================================================================
-  function openBrowserSslModal(source) {
+  function openBrowserSslModal(source = 'camera', reason = '') {
     const modal = document.getElementById('modal-browser-ssl-guide');
     if (!modal) return;
+    const titleEl = document.getElementById('ssl-modal-title');
+    const carouselEl = document.getElementById('ssl-carousel');
+    const trackEl = document.getElementById('ssl-carousel-track');
+    const dotsEl = document.getElementById('ssl-carousel-dots');
+    const btnPrev = document.getElementById('btn-ssl-prev');
+    const btnNext = document.getElementById('btn-ssl-next');
+    const reassuranceEl = document.getElementById('ssl-modal-reassurance');
+    const stepsEl = document.getElementById('ssl-modal-steps');
     const btnSwitch = document.getElementById('btn-modal-switch-https');
+    const btnRetry = document.getElementById('btn-modal-retry-media');
     const btnClose = document.getElementById('btn-close-ssl-modal');
     const androidHint = document.getElementById('modal-android-hint');
+    const certHint = document.getElementById('modal-cert-hint');
+
     const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const isHttps = window.location.protocol === 'https:';
+    const isHttps = window.location.protocol === 'https:' || window.isSecureContext;
+    const mediaLabel = source === 'mic' ? 'Microphone' : 'Camera';
+    const mode = reason || (isHttps ? 'denied' : 'insecure');
+
+    const makeStepRow = (num, html) => `
+      <div style="display: flex; gap: 10px; align-items: flex-start;">
+        <span style="background: var(--neo-cyan); color: #000; font-weight: 900; font-size: 0.72rem; width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">${num}</span>
+        <div style="font-size: 0.78rem; color: #cbd5e1; line-height: 1.35;">${html}</div>
+      </div>`;
 
     if (androidHint) {
       androidHint.style.display = isIOS ? 'none' : 'block';
     }
+    if (certHint) {
+      certHint.style.display = mode === 'insecure' ? 'block' : 'none';
+    }
 
-    if (btnSwitch) {
-      if (isHttps) {
-        btnSwitch.innerHTML = '<svg class="deck-icon" width="16" height="16"><use href="#icon-phone"/></svg><span>DOWNLOAD ANDROID APK (ZERO SETUP)</span>';
-        btnSwitch.href = '/PCDeck.apk';
-        btnSwitch.setAttribute('download', 'PCDeck.apk');
-        btnSwitch.onclick = null;
-      } else {
-        const host = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
-        const sslPort = '8443';
-        const storedToken = localStorage.getItem('pcdeck_token') || '';
-        const tokenParam = storedToken ? `?token=${encodeURIComponent(storedToken)}` : '';
-        btnSwitch.innerHTML = '<svg class="deck-icon" width="16" height="16"><use href="#icon-lock"/></svg><span>SWITCH TO SECURE HTTPS</span>';
-        btnSwitch.href = `https://${host}:${sslPort}/${tokenParam}#tab-media`;
+    if (mode === 'insecure') {
+      if (titleEl) titleEl.textContent = `Enable ${mediaLabel} (3 Quick Steps)`;
+      if (reassuranceEl) reassuranceEl.style.display = 'none';
+      if (stepsEl) stepsEl.style.display = 'none';
+      if (carouselEl && trackEl && dotsEl) {
+        carouselEl.style.display = 'flex';
+        const hostIp = state.serverHost || '192.168.x.x';
+        const sslPort = state.sslPort || '8443';
+        const step2Card = isIOS
+          ? `<div class="ssl-mock-screen">
+               <div class="ssl-mock-bar">https://${hostIp}:${sslPort}</div>
+               <div class="ssl-mock-warn-title">This Connection Is Not Private</div>
+               <div class="ssl-mock-actions">
+                 <span class="ssl-mock-pill-step1">1. Tap Show Details</span>
+                 <span class="ssl-mock-muted-btn">Go Back</span>
+               </div>
+               <div><span class="ssl-mock-pill-step2">2. Tap visit this website</span></div>
+             </div>`
+          : `<div class="ssl-mock-screen">
+               <div class="ssl-mock-bar">https://${hostIp}:${sslPort}</div>
+               <div class="ssl-mock-warn-title">Your connection is not private</div>
+               <div class="ssl-mock-actions">
+                 <span class="ssl-mock-pill-step1">1. Tap Advanced</span>
+                 <span class="ssl-mock-muted-btn">Back to safety</span>
+               </div>
+               <div><span class="ssl-mock-pill-step2">2. Tap Proceed (unsafe)</span></div>
+             </div>`;
+
+        trackEl.innerHTML = `
+          <div class="ssl-slide">
+            <div class="ssl-slide-stage">
+              <div class="ssl-anim-tunnel">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+                <span style="opacity:0.6;">&bull;&bull;&bull;</span>
+                <div class="ssl-anim-shield">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </div>
+                <span style="opacity:0.6;">&bull;&bull;&bull;</span>
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </div>
+            </div>
+            <div class="ssl-slide-heading">1. Private Home Wi-Fi Link</div>
+            <div class="ssl-slide-caption">Phones require HTTPS before opening the ${mediaLabel.toLowerCase()}. Nothing goes to the internet &mdash; it stays 100% between your phone and PC.</div>
+          </div>
+          <div class="ssl-slide">
+            <div class="ssl-slide-stage">${step2Card}</div>
+            <div class="ssl-slide-heading">2. Ignore the Scary Warning</div>
+            <div class="ssl-slide-caption">This screen is normal for home router IPs. Just tap the highlighted <strong>${isIOS ? 'Show Details' : 'Advanced'}</strong> button to continue safely.</div>
+          </div>
+          <div class="ssl-slide">
+            <div class="ssl-slide-stage">
+              <div class="ssl-anim-shield" style="width: 58px; height: 58px;">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+              </div>
+            </div>
+            <div class="ssl-slide-heading">3. Ready to Turn On!</div>
+            <div class="ssl-slide-caption">Tap <strong>Continue to Local HTTPS</strong> below, finish the 2 taps above, and press <strong>Allow</strong>.</div>
+          </div>`;
+
+        let slideIdx = 0;
+        const totalSlides = 3;
+        const renderSlide = (idx) => {
+          slideIdx = Math.max(0, Math.min(totalSlides - 1, idx));
+          trackEl.style.transform = `translateX(-${slideIdx * 33.3333}%)`;
+          dotsEl.innerHTML = [0, 1, 2].map((i) => `<button type="button" class="ssl-dot ${i === slideIdx ? 'active' : ''}" data-ssl-dot="${i}" aria-label="Step ${i + 1}"></button>`).join('');
+          dotsEl.querySelectorAll('[data-ssl-dot]').forEach((d) => {
+            d.onclick = () => renderSlide(Number(d.dataset.sslDot || 0));
+          });
+          if (btnPrev) btnPrev.style.visibility = slideIdx === 0 ? 'hidden' : 'visible';
+          if (btnNext) {
+            btnNext.style.display = slideIdx === totalSlides - 1 ? 'none' : 'inline-flex';
+          }
+          if (btnSwitch) {
+            btnSwitch.style.opacity = slideIdx === totalSlides - 1 ? '1' : '0.88';
+          }
+        };
+        if (btnPrev) btnPrev.onclick = () => renderSlide(slideIdx - 1);
+        if (btnNext) btnNext.onclick = () => renderSlide(slideIdx + 1);
+
+        let touchStartX = 0;
+        trackEl.ontouchstart = (ev) => {
+          if (ev.touches && ev.touches[0]) touchStartX = ev.touches[0].clientX;
+        };
+        trackEl.ontouchend = (ev) => {
+          if (!ev.changedTouches || !ev.changedTouches[0]) return;
+          const dx = ev.changedTouches[0].clientX - touchStartX;
+          if (Math.abs(dx) > 40) renderSlide(slideIdx + (dx < 0 ? 1 : -1));
+        };
+        renderSlide(0);
+      }
+
+      if (btnRetry) btnRetry.style.display = 'none';
+      if (btnSwitch) {
+        const rawHost = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
+        const cleanHost = (rawHost.includes(':') && !rawHost.startsWith('[')) ? rawHost.split(':')[0] : rawHost;
+        const sslPort = state.sslPort || '8443';
+        let resolvedToken = '';
+        try { resolvedToken = localStorage.getItem('pcdeck_token') || ''; } catch (e) {}
+        if (!resolvedToken) {
+          resolvedToken = new URLSearchParams(window.location.search).get('token') || '';
+        }
+        if (!resolvedToken && document.cookie) {
+          const m = document.cookie.match(/(?:^|;\s*)pcdeck_token=([^;]+)/);
+          if (m && m[1]) resolvedToken = decodeURIComponent(m[1]);
+        }
+        const params = new URLSearchParams();
+        params.set('tab', 'media');
+        if (resolvedToken) params.set('token', resolvedToken.trim());
+        const httpsUrl = `https://${cleanHost}:${sslPort}/?${params.toString()}`;
+
+        btnSwitch.style.display = 'flex';
+        btnSwitch.innerHTML = '<svg class="deck-icon" width="16" height="16"><use href="#icon-lock"/></svg><span>CONTINUE TO LOCAL HTTPS</span>';
+        btnSwitch.href = httpsUrl;
         btnSwitch.removeAttribute('download');
         btnSwitch.onclick = (e) => {
           e.preventDefault();
-          window.location.href = `https://${host}:${sslPort}/${tokenParam}#tab-media`;
+          window.location.href = httpsUrl;
+        };
+      }
+    } else if (mode === 'unsupported') {
+      if (carouselEl) carouselEl.style.display = 'none';
+      if (reassuranceEl) {
+        reassuranceEl.style.display = 'block';
+        reassuranceEl.innerHTML = `<p style="font-size: 0.78rem; color: #e2e8f0; margin: 0; line-height: 1.45;">This in-app browser blocks ${mediaLabel.toLowerCase()} hardware. Open PCDeck directly in <strong>${isIOS ? 'Safari' : 'Chrome'}</strong> using HTTPS.</p>`;
+      }
+      if (stepsEl) {
+        stepsEl.style.display = 'flex';
+        stepsEl.innerHTML =
+          makeStepRow(1, `Tap <strong>Copy HTTPS Link</strong> below.`) +
+          makeStepRow(2, `Open <strong>${isIOS ? 'Safari' : 'Chrome'}</strong> and paste the address.`) +
+          makeStepRow(3, `Tap <strong>Allow</strong> for ${mediaLabel} access.`);
+      }
+      if (titleEl) titleEl.textContent = isIOS ? 'Open in Safari' : 'Open in Main Browser';
+      if (btnRetry) btnRetry.style.display = 'none';
+      if (btnSwitch) {
+        btnSwitch.style.display = 'flex';
+        btnSwitch.innerHTML = '<span>COPY HTTPS LINK</span>';
+        btnSwitch.href = window.location.href;
+        btnSwitch.removeAttribute('download');
+        btnSwitch.onclick = async (e) => {
+          e.preventDefault();
+          try {
+            await navigator.clipboard.writeText(window.location.href);
+            showToast('HTTPS link copied — paste it in ' + (isIOS ? 'Safari' : 'Chrome'), 'success');
+          } catch (err) {
+            showToast('Copy the URL from your address bar and open in ' + (isIOS ? 'Safari' : 'Chrome'), 'info');
+          }
+        };
+      }
+    } else {
+      if (carouselEl) carouselEl.style.display = 'none';
+      if (titleEl) titleEl.textContent = `Allow ${mediaLabel} Access`;
+      if (reassuranceEl) {
+        reassuranceEl.style.display = 'block';
+        reassuranceEl.innerHTML = `<p style="font-size: 0.78rem; color: #e2e8f0; margin: 0; line-height: 1.45;">HTTPS is active, but ${mediaLabel.toLowerCase()} permission is currently blocked in your browser.</p>`;
+      }
+      if (stepsEl) {
+        stepsEl.style.display = 'flex';
+        const permStep = isIOS
+          ? `On <strong>iPhone Safari</strong>: tap <strong>aA</strong> in the address bar &rarr; <strong>Website Settings</strong> &rarr; <strong>${mediaLabel}: Allow</strong>.`
+          : `Tap the <strong>Lock / Settings icon</strong> in the address bar &rarr; <strong>Permissions</strong> &rarr; allow <strong>${mediaLabel}</strong>.`;
+        stepsEl.innerHTML =
+          makeStepRow(1, permStep) +
+          makeStepRow(2, `If blocked system-wide, check <strong>${isIOS ? 'iPhone Settings &rarr; Safari &rarr; ' + mediaLabel : 'Browser Site Settings'}</strong>.`) +
+          makeStepRow(3, `Tap <strong>Retry ${mediaLabel}</strong> below.`);
+      }
+      if (btnSwitch) btnSwitch.style.display = 'none';
+      if (btnRetry) {
+        btnRetry.style.display = 'flex';
+        btnRetry.textContent = `RETRY ${mediaLabel.toUpperCase()}`;
+        btnRetry.onclick = () => {
+          modal.style.display = 'none';
+          if (source === 'mic') {
+            const btnMic = document.getElementById('btn-toggle-mic');
+            if (btnMic) btnMic.click();
+          } else {
+            const btnCam = document.getElementById('btn-toggle-cam');
+            if (btnCam) btnCam.click();
+          }
         };
       }
     }
@@ -13809,6 +14893,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
   window.openBrowserSslModal = openBrowserSslModal;
 
   function bootstrap() {
+    if (window._pcdeckDbg) window._pcdeckDbg('appjs_bootstrap', 'start');
     initDomElements();
     loadSettings();
     initScreenTouchDisplay();
@@ -13858,7 +14943,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     }
 
     const urlParams = new URLSearchParams(window.location.search);
-    const urlTab = urlParams.get('tab');
+    const urlTab = urlParams.get('tab') || (window.location.hash && window.location.hash.startsWith('#tab-') ? window.location.hash.slice(1) : '');
     let savedLastTab = '';
     if (window.AndroidApp && typeof window.AndroidApp.getLastTab === 'function') {
       try { savedLastTab = window.AndroidApp.getLastTab() || ''; } catch (e) {}
@@ -13883,11 +14968,11 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (el.connectModal) el.connectModal.classList.remove('show');
       const obModal = document.getElementById('onboarding-modal');
       if (obModal) obModal.classList.remove('show');
-      switchTab(targetTab);
       connect();
+      switchTab(targetTab);
     } else if (savedIp) {
-      switchTab(targetTab);
       connect();
+      switchTab(targetTab);
     } else if (isNativeApp && !onboardingDone) {
       if (typeof window.openOnboardingModal === 'function') {
         window.openOnboardingModal();
@@ -13916,11 +15001,11 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     // Dynamic Wake-Up & Proactive Instant Reconnection Engine
     function checkAndResumeConnection() {
       if (document.visibilityState === 'visible') {
-        if (!state.connected || !mainWs || mainWs.readyState !== WebSocket.OPEN) {
+        if (!mainWs || mainWs.readyState === WebSocket.CLOSED || mainWs.readyState === WebSocket.CLOSING) {
           reconnectAttempts = 0;
           triggerDiscoveryAndSweep();
           connect();
-        } else if (!screenWs || screenWs.readyState !== WebSocket.OPEN) {
+        } else if (state.activeTab === 'tab-screen' && (!screenWs || screenWs.readyState === WebSocket.CLOSED || screenWs.readyState === WebSocket.CLOSING)) {
           connectScreenWs();
         }
       }
@@ -13939,13 +15024,19 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
 
     // Initialize In-App OTA Auto-Updater System
     initAppUpdater();
+
+    if (window._queuedTabNav) {
+      const queuedTab = window._queuedTabNav;
+      window._queuedTabNav = null;
+      try { switchTab(queuedTab); } catch (e) {}
+    }
   }
 
   // ==========================================
   // IN-APP OTA AUTO-UPDATER SYSTEM
   // ==========================================
-  const CURRENT_APP_VERSION_CODE = 280;
-  const CURRENT_APP_VERSION_NAME = '2.8.0';
+  const CURRENT_APP_VERSION_CODE = 281;
+  const CURRENT_APP_VERSION_NAME = '2.8.1';
   let updateDownloadApkUrl = 'https://getpcdeck.com/PCDeck.apk';
 
   function initAppUpdater() {
@@ -13996,16 +15087,43 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
           localCode = window.AndroidApp.getAppVersionCode();
         }
 
-        // Fetch version info from API (logs ping) or fallback to static version.json
-        let res;
+        // Compare connected PC companion version first so offline Store PC updates notify older APKs too
+        let data = null;
         try {
-          res = await fetch('https://getpcdeck.com/api/version/?_t=' + Date.now(), { cache: 'no-store' });
-          if (!res.ok) throw new Error('API HTTP ' + res.status);
-        } catch (apiErr) {
-          res = await fetch('https://getpcdeck.com/version.json?_t=' + Date.now(), { cache: 'no-store' });
+          const pcHost = state.serverHost || (localStorage.getItem('pcdeck_ip') || '').split(':')[0];
+          if (pcHost) {
+            const rawPort = String(state.serverPort || '8000');
+            const httpPort = (rawPort === String(state.sslPort || '8443')) ? '8000' : rawPort;
+            const pingProto = window.location.protocol.startsWith('http') ? window.location.protocol : 'http:';
+            const pingPort = (pingProto === 'https:') ? String(state.sslPort || '8443') : httpPort;
+            const pcRes = await fetch(`${pingProto}//${pcHost}:${pingPort}/api/ping?_t=${Date.now()}`, { mode: 'cors', cache: 'no-store' });
+            if (pcRes.ok) {
+              const pcInfo = await pcRes.json();
+              const pcCode = Number(pcInfo.version_code) || 0;
+              if (pcCode > localCode) {
+                data = {
+                  versionCode: pcCode,
+                  versionName: pcInfo.version || String(pcCode),
+                  websiteUrl: 'https://getpcdeck.com',
+                  releaseNotes: 'Your Windows PCDeck app was updated. Tap Update to install matching mobile improvements from your PC over Wi-Fi.'
+                };
+              }
+            }
+          }
+        } catch (pcErr) {}
+
+        // Fetch web version info from API (or fallback to static version.json)
+        if (!data) {
+          let res;
+          try {
+            res = await fetch('https://getpcdeck.com/api/version/?_t=' + Date.now(), { cache: 'no-store' });
+            if (!res.ok) throw new Error('API HTTP ' + res.status);
+          } catch (apiErr) {
+            res = await fetch('https://getpcdeck.com/version.json?_t=' + Date.now(), { cache: 'no-store' });
+          }
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          data = await res.json();
         }
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
 
         if (data && data.versionCode && data.versionCode > localCode) {
           const hasPlayStore = !!(data.playStoreUrl && data.playStoreUrl.trim());
@@ -14060,7 +15178,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (progressContainer) progressContainer.style.display = 'none';
       if (updateStatusText) {
         updateStatusText.innerText = `Update error: ${err}`;
-        updateStatusText.style.color = '#ff2a85';
+        updateStatusText.style.color = '#dc2626';
       }
       showToast(`Update failed: ${err}`, 'warn', '️');
     };
@@ -14071,12 +15189,15 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         if (updateStatusText) updateStatusText.innerText = 'Checking PC for updates...';
         
         // Priority 1: If connected to PC or PC is reachable on LAN, update directly from PC
-        const host = state.serverHost || (localStorage.getItem('pcdeck_ip') || '').split(':')[0] || '10.189.70.215';
-        const port = state.serverPort || '8000';
+        const host = state.serverHost || (localStorage.getItem('pcdeck_ip') || '').split(':')[0] || '127.0.0.1';
+        const rawPort = String(state.serverPort || '8000');
+        const httpPort = (rawPort === String(state.sslPort || '8443')) ? '8000' : rawPort;
+        const pingProto = window.location.protocol.startsWith('http') ? window.location.protocol : 'http:';
+        const pingPort = (pingProto === 'https:') ? String(state.sslPort || '8443') : httpPort;
         try {
-          const pcPing = await fetch(`http://${host}:${port}/api/ping`, { mode: 'cors', cache: 'no-store' });
+          const pcPing = await fetch(`${pingProto}//${host}:${pingPort}/api/ping`, { mode: 'cors', cache: 'no-store' });
           if (pcPing.ok) {
-            const pcApkUrl = `http://${host}:${port}/PCDeck.apk`;
+            const pcApkUrl = `http://${host}:${httpPort}/PCDeck.apk`;
             showToast('Downloading latest update from PC...', 'success');
             if (updateStatusText) updateStatusText.innerText = 'Downloading update from PC...';
             if (window.AndroidApp && typeof window.AndroidApp.downloadAndInstallApk === 'function') {
@@ -14112,9 +15233,10 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
           updateModal.style.display = 'none';
         }
 
-        const host = state.serverHost || (localStorage.getItem('pcdeck_ip') || '').split(':')[0] || '10.189.70.215';
-        const port = state.serverPort || '8000';
-        const pcApkUrl = `http://${host}:${port}/PCDeck.apk`;
+        const host = state.serverHost || (localStorage.getItem('pcdeck_ip') || '').split(':')[0] || '127.0.0.1';
+        const rawPort = String(state.serverPort || '8000');
+        const httpPort = (rawPort === String(state.sslPort || '8443')) ? '8000' : rawPort;
+        const pcApkUrl = `http://${host}:${httpPort}/PCDeck.apk`;
 
         if (window.AndroidApp && typeof window.AndroidApp.downloadAndInstallApk === 'function') {
           showToast('Downloading update from PC...', 'success');
@@ -14138,6 +15260,10 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (mainWs && mainWs.readyState === WebSocket.OPEN) {
         try {
           mainWs.send("gr"); // Reset all gamepad axes and held buttons on PC server
+          if (state.dragLocked) {
+            state.dragLocked = false;
+            mainWs.send("u,left");
+          }
         } catch (e) {}
       }
     };

@@ -10,6 +10,7 @@ import io
 import ipaddress
 import math
 import mimetypes
+mimetypes.add_type("image/webp", ".webp")
 import os
 import re
 import secrets
@@ -176,7 +177,7 @@ import urllib.parse
 import colorama
 from colorama import Fore, Style
 from fastapi import FastAPI, Body, File, Header, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 import qrcode
@@ -212,11 +213,18 @@ class SmartGZipMiddleware:
 colorama.init(autoreset=True)
 
 _server_event_loop: Optional[asyncio.AbstractEventLoop] = None
+_active_lifespans: int = 0
+_lifespan_lock = threading.Lock()
+_ws_loops: Dict[WebSocket, asyncio.AbstractEventLoop] = {}
+_ws_lock = threading.Lock()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _server_event_loop
+    global _server_event_loop, _active_lifespans
+    with _lifespan_lock:
+        _active_lifespans += 1
+        first_startup = _active_lifespans == 1
     try:
         _server_event_loop = asyncio.get_running_loop()
     except Exception:
@@ -237,7 +245,7 @@ async def lifespan(app: FastAPI):
 
     is_test_env = "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST") is not None
 
-    if not is_test_env:
+    if first_startup and not is_test_env:
         try:
             from server.audio_streamer import mic_sink, audio_streamer
             mic_sink.start_dual_receiver(8002)
@@ -246,37 +254,39 @@ async def lifespan(app: FastAPI):
             print(f"[Startup] Audio engines init error: {e}")
 
         if sys.platform == "win32":
-            def _probe_virtual_camera():
+            def _init_virtual_camera():
                 try:
-                    from server.camera_streamer import is_webcam_driver_installed, camera_streamer
-                    if is_webcam_driver_installed():
-                        camera_streamer.start_camera(width=1280, height=720, fps=30)
-                        camera_streamer.stop_camera()
+                    camera_streamer.start_standby()
                 except Exception:
                     pass
-            threading.Thread(target=_probe_virtual_camera, daemon=True, name="PCDeck-CamProbe").start()
+            threading.Thread(target=_init_virtual_camera, daemon=True, name="PCDeck-CamStandbyInit").start()
 
-    yield
+    try:
+        yield
+    finally:
+        with _lifespan_lock:
+            _active_lifespans = max(0, _active_lifespans - 1)
+            last_shutdown = _active_lifespans == 0
 
-    if sys.platform == "win32" and not (os.environ.get("CI") or os.environ.get("PYTEST_CURRENT_TEST")):
-        try:
-            if wifi_latency_manager:
-                wifi_latency_manager.release_all_streaming_modes()
-                wifi_latency_manager._cleanup_on_exit()
-        except Exception:
-            pass
-        if not is_test_env:
+        if last_shutdown and sys.platform == "win32" and not (os.environ.get("CI") or os.environ.get("PYTEST_CURRENT_TEST")):
             try:
-                from server.audio_streamer import audio_streamer, mic_sink
-                audio_streamer.stop()
-                audio_streamer.stop_tcp_server()
+                if wifi_latency_manager:
+                    wifi_latency_manager.release_all_streaming_modes()
+                    wifi_latency_manager._cleanup_on_exit()
             except Exception:
                 pass
-            try:
-                from server.audio_streamer import mic_sink
-                mic_sink.stop()
-            except Exception:
-                pass
+            if not is_test_env:
+                try:
+                    from server.audio_streamer import audio_streamer
+                    audio_streamer.stop()
+                    audio_streamer.stop_tcp_server()
+                except Exception:
+                    pass
+                try:
+                    from server.audio_streamer import mic_sink
+                    mic_sink.stop()
+                except Exception:
+                    pass
 
 
 app = FastAPI(title="PCDeck Pro Server", version="2.1.0", lifespan=lifespan)
@@ -294,6 +304,102 @@ streamer = ScreenStreamer()
 
 active_connections: Set[WebSocket] = set()
 screen_connections: Set[WebSocket] = set()
+
+
+def _register_ws(conn_set: Set[WebSocket], ws: WebSocket):
+    """Register WebSocket and record its owning asyncio loop safely across dual Uvicorn servers."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    with _ws_lock:
+        conn_set.add(ws)
+        if loop is not None:
+            _ws_loops[ws] = loop
+
+
+def _unregister_ws(conn_set: Set[WebSocket], ws: WebSocket):
+    """Remove WebSocket and its loop mapping safely."""
+    with _ws_lock:
+        conn_set.discard(ws)
+        _ws_loops.pop(ws, None)
+
+
+def _close_ws_cross_loop(ws: WebSocket, code: int, reason: str):
+    """Close a WebSocket on its own owning event loop."""
+    with _ws_lock:
+        owner_loop = _ws_loops.get(ws)
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    async def _do_close():
+        try:
+            await ws.close(code=code, reason=reason)
+        except Exception:
+            pass
+
+    if owner_loop and owner_loop.is_running() and owner_loop is not current_loop:
+        try:
+            asyncio.run_coroutine_threadsafe(_do_close(), owner_loop)
+        except Exception:
+            pass
+    elif current_loop and current_loop.is_running():
+        try:
+            asyncio.create_task(_do_close())
+        except Exception:
+            pass
+
+
+def _close_superseded_ws(conn_set: Set[WebSocket], new_ws: WebSocket, client_ip: str, code: int, reason: str):
+    """Supersede previous connections from the same client IP across HTTP/HTTPS loops."""
+    if not client_ip:
+        return
+    with _ws_lock:
+        candidates = list(conn_set)
+    for old_ws in candidates:
+        if old_ws is new_ws:
+            continue
+        try:
+            old_host = getattr(getattr(old_ws, "client", None), "host", None)
+            if old_host == client_ip:
+                _unregister_ws(conn_set, old_ws)
+                _close_ws_cross_loop(old_ws, code=code, reason=reason)
+        except Exception:
+            _unregister_ws(conn_set, old_ws)
+
+
+def _broadcast_text_cross_loop(conn_set: Set[WebSocket], msg: str):
+    """Send text to every WebSocket in conn_set via each socket's owning loop."""
+    with _ws_lock:
+        targets = [(ws, _ws_loops.get(ws) or _server_event_loop) for ws in list(conn_set)]
+
+    for ws, target_loop in targets:
+        if not target_loop or not target_loop.is_running():
+            continue
+
+        async def _send_one(sock=ws):
+            try:
+                await sock.send_text(msg)
+            except Exception:
+                _unregister_ws(conn_set, sock)
+
+        try:
+            running_here = asyncio.get_running_loop()
+        except RuntimeError:
+            running_here = None
+
+        if running_here is target_loop:
+            try:
+                asyncio.create_task(_send_one())
+            except Exception:
+                pass
+        else:
+            try:
+                asyncio.run_coroutine_threadsafe(_send_one(), target_loop)
+            except Exception:
+                pass
 
 
 def get_connected_client_ips() -> Set[str]:
@@ -341,44 +447,39 @@ def get_unique_client_count() -> int:
 
 
 def ensure_windows_firewall_rule():
-    """Ensure Windows Defender Firewall allows inbound TCP traffic on port 8000 and UDP on port 8001."""
+    """Ensure Windows Defender Firewall allows inbound TCP traffic on ports 8000/8443 and UDP on port 8001."""
     if os.environ.get("CI") or os.environ.get("PYTEST_CURRENT_TEST"):
         return
     if sys.platform == "win32":
         def _add_rules():
-            try:
-                # Check if port 8000 rule already exists to avoid redundant subprocess execution and rule duplication
-                check = subprocess.run(
-                    ["netsh", "advfirewall", "firewall", "show", "rule", "name=PCDeck Pro Port 8000"],
-                    capture_output=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-                    timeout=3,
-                )
-                if check.returncode == 0 and b"PCDeck Pro Port 8000" in check.stdout:
-                    return
-
-                subprocess.run(
-                    [
-                        "netsh", "advfirewall", "firewall", "add", "rule",
-                        "name=PCDeck Pro Port 8000", "dir=in", "action=allow",
-                        "protocol=TCP", "localport=8000", "profile=any"
-                    ],
-                    capture_output=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-                    timeout=3,
-                )
-                subprocess.run(
-                    [
-                        "netsh", "advfirewall", "firewall", "add", "rule",
-                        "name=PCDeck Pro UDP Discovery", "dir=in", "action=allow",
-                        "protocol=UDP", "localport=8001", "profile=any"
-                    ],
-                    capture_output=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-                    timeout=3,
-                )
-            except Exception:
-                pass
+            flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            rules = [
+                ("PCDeck Pro Port 8000", "TCP", "8000"),
+                ("PCDeck Pro SSL Port 8443", "TCP", "8443"),
+                ("PCDeck Pro UDP Discovery", "UDP", "8001"),
+            ]
+            for rule_name, proto, local_port in rules:
+                try:
+                    check = subprocess.run(
+                        ["netsh", "advfirewall", "firewall", "show", "rule", f"name={rule_name}"],
+                        capture_output=True,
+                        creationflags=flags,
+                        timeout=3,
+                    )
+                    if check.returncode == 0 and rule_name.encode("utf-8") in check.stdout:
+                        continue
+                    subprocess.run(
+                        [
+                            "netsh", "advfirewall", "firewall", "add", "rule",
+                            f"name={rule_name}", "dir=in", "action=allow",
+                            f"protocol={proto}", f"localport={local_port}", "profile=any"
+                        ],
+                        capture_output=True,
+                        creationflags=flags,
+                        timeout=3,
+                    )
+                except Exception:
+                    pass
         threading.Thread(target=_add_rules, name="PCDeck-Firewall-Init", daemon=True).start()
 
 
@@ -510,7 +611,8 @@ def get_local_ip() -> str:
 LOCAL_IP = get_local_ip()
 SERVER_PORT = 8000
 SERVER_SSL_PORT = 8443
-SERVER_VERSION = "2.8.0"
+SERVER_VERSION_CODE = 281
+SERVER_VERSION = "2.8.1"
 SERVER_URL = f"http://{LOCAL_IP}:{SERVER_PORT}"
 SERVER_SSL_URL = f"https://{LOCAL_IP}:{SERVER_SSL_PORT}"
 
@@ -555,53 +657,206 @@ _authenticated_ips: Set[str] = set()
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
 
-@app.middleware("http")
-async def track_client_and_set_token(request: Request, call_next):
-    client_ip = request.client.host if request.client else ""
-    if client_ip:
-        _authenticated_ips.add(client_ip)
+_PROTECTED_API_PREFIXES = (
+    "/api/fs/",
+    "/api/files/",
+    "/api/phone/",
+    "/api/screen/",
+    "/api/info",
+    "/api/desktop/",
+    "/api/open_store_review",
+)
 
-    path_lower = request.url.path.lower()
-    is_stream_or_download = (
-        path_lower.endswith((".apk", ".zip", ".exe", ".msix", ".wav", ".tar", ".gz", ".7z", ".bin", ".crt", ".pem"))
-        or path_lower.startswith((
-            "/api/fs/download",
-            "/api/fs/stream",
-            "/api/fs/subtitles",
-            "/api/fs/upload",
-            "/api/screen/shot",
-            "/api/apk",
-            "/api/zip",
-            "/api/exe",
-            "/api/client-package",
-            "/pcdeck",
-            "/neontrack",
-            "/audio",
-        ))
-    )
-    if is_stream_or_download:
-        return await call_next(request)
 
-    response = await call_next(request)
+_WINDOWS_DEVICE_NAMES = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
 
-    # Invariant: Never mutate headers or inject cookies on StreamingResponse, attachments, or partial content
-    if isinstance(response, StreamingResponse) or response.status_code == 206 or "content-disposition" in response.headers:
-        return response
 
+def _is_unsafe_fs_input(raw: str) -> bool:
+    """Reject empty inputs, null bytes, Windows UNC/device namespace paths, and reserved DOS device names."""
+    if not raw or "\x00" in raw:
+        return True
+    s = raw.strip()
+    if not s:
+        return True
+    if sys.platform == "win32":
+        if s.startswith(("\\\\", "//", "\\\\?\\", "\\\\.\\")):
+            return True
+        norm = s.replace("/", "\\")
+        if norm.startswith("\\\\"):
+            return True
+        tail = norm.rstrip("\\").rsplit("\\", 1)[-1]
+        stem = tail.split(".", 1)[0].lower()
+        if stem in _WINDOWS_DEVICE_NAMES:
+            return True
+    return False
+
+
+def _resolve_safe_existing_file(raw_path: str) -> Optional[str]:
+    """Safely resolve raw/URL-encoded file paths with symlink dereferencing while blocking UNC & system paths."""
+    if _is_unsafe_fs_input(raw_path):
+        return None
+    candidates = [
+        raw_path,
+        urllib.parse.unquote(raw_path),
+        urllib.parse.unquote_plus(raw_path),
+    ]
+    for c in candidates:
+        if _is_unsafe_fs_input(c):
+            continue
+        try:
+            cand_real = os.path.realpath(c)
+            if _is_sensitive_system_path(cand_real):
+                continue
+            if os.path.exists(cand_real) and os.path.isfile(cand_real):
+                return cand_real
+        except Exception:
+            continue
+    return None
+
+
+def _is_sensitive_system_path(target_path: str) -> bool:
+    """Block destructive mutations or uploads targeting OS/system roots or Windows Startup folders."""
+    if not target_path:
+        return True
     try:
-        tok = get_pairing_token()
-        if tok and "pcdeck_token" not in request.cookies:
-            response.set_cookie(
-                key="pcdeck_token",
-                value=tok,
-                max_age=86400 * 30,
-                path="/",
-                samesite="lax",
-                httponly=False,
-            )
+        real = os.path.normcase(os.path.realpath(target_path))
     except Exception:
-        pass
-    return response
+        return True
+    if sys.platform == "win32":
+        # Block drive roots like C:\
+        if len(real) <= 3 and real.endswith(":\\"):
+            return True
+        windir = os.path.normcase(os.path.realpath(os.environ.get("WINDIR", r"C:\Windows")))
+        prog_files = os.path.normcase(os.path.realpath(os.environ.get("ProgramFiles", r"C:\Program Files")))
+        prog_files_x86 = os.path.normcase(os.path.realpath(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")))
+        startup_user = os.path.normcase(os.path.join(os.path.expanduser("~"), "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"))
+        startup_all = os.path.normcase(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup")
+        for protected in (windir, prog_files, prog_files_x86, startup_user, startup_all):
+            try:
+                if os.path.commonpath([real, protected]) == protected:
+                    return True
+            except ValueError:
+                pass
+    else:
+        if real == "/":
+            return True
+        for protected in ("/etc", "/bin", "/sbin", "/usr", "/boot", "/sys", "/proc", "/dev"):
+            if real == protected or real.startswith(protected + "/"):
+                return True
+    return False
+
+
+def _build_media_cors_headers(request: Request, methods: str) -> Dict[str, str]:
+    """Return origin-validated CORS headers for streaming/subtitle endpoints (never wildcard '*')."""
+    headers = {
+        "Access-Control-Allow-Methods": methods,
+        "Access-Control-Allow-Headers": "Range, Accept-Ranges, Content-Range, Content-Type, Origin, Accept, X-PCDeck-Token",
+        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
+        "Accept-Ranges": "bytes",
+        "Vary": "Origin",
+    }
+    origin = request.headers.get("origin")
+    client_ip = request.client.host if request.client else ""
+    if origin and is_origin_allowed(request.headers, client_ip):
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Access-Control-Allow-Credentials"] = "true"
+    return headers
+
+
+class TrackClientAndSetTokenMiddleware:
+    """Pure ASGI middleware for LAN auth enforcement, cookie token sync, and cache control without BaseHTTPMiddleware streaming overhead."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        client_ip = request.client.host if request.client else ""
+        path_lower = request.url.path.lower()
+
+        if any(path_lower == p or path_lower.startswith(p) for p in _PROTECTED_API_PREFIXES):
+            if not is_origin_allowed(request.headers, client_ip):
+                res = JSONResponse(status_code=403, content={"error": "Forbidden origin"})
+                await res(scope, receive, send)
+                return
+            if request.method != "OPTIONS":
+                req_token = (
+                    request.query_params.get("token")
+                    or request.query_params.get("t")
+                    or request.headers.get("x-pcdeck-token")
+                    or request.cookies.get("pcdeck_token")
+                )
+                if not is_client_authorized(client_ip, req_token, request.headers):
+                    res = JSONResponse(status_code=401, content={"error": "Unauthorized"})
+                    await res(scope, receive, send)
+                    return
+
+        is_stream_or_download = (
+            path_lower.endswith((".apk", ".zip", ".exe", ".msix", ".wav", ".tar", ".gz", ".7z", ".bin", ".crt", ".pem"))
+            or path_lower.startswith((
+                "/api/fs/download",
+                "/api/fs/stream",
+                "/api/fs/subtitles",
+                "/api/fs/upload",
+                "/api/screen/shot",
+                "/api/apk",
+                "/api/zip",
+                "/api/exe",
+                "/api/client-package",
+                "/pcdeck",
+                "/neontrack",
+                "/audio",
+            ))
+        )
+        if is_stream_or_download:
+            await self.app(scope, receive, send)
+            return
+
+        should_check_cookie = path_lower in ("/", "/connect", "/connect/") and is_origin_allowed(request.headers, client_ip)
+        should_no_cache = path_lower in ("/", "/connect", "/connect/", "/app.js", "/style.css")
+        should_cache_img = path_lower.endswith((".webp", ".png", ".ico"))
+
+        if not should_check_cookie and not should_no_cache and not should_cache_img:
+            await self.app(scope, receive, send)
+            return
+
+        async def custom_send(message):
+            mtype = message.get("type")
+            if mtype == "http.response.start":
+                resp_status = message.get("status", 200)
+                raw_headers = list(message.get("headers", []))
+                header_names = {k.lower() for k, _ in raw_headers}
+                has_disp = b"content-disposition" in header_names
+
+                if resp_status != 206 and not has_disp:
+                    if should_check_cookie and resp_status < 400:
+                        try:
+                            tok = get_pairing_token()
+                            if tok and request.cookies.get("pcdeck_token") != tok:
+                                cookie_val = f"pcdeck_token={tok}; Max-Age=2592000; Path=/; SameSite=lax"
+                                raw_headers.append((b"set-cookie", cookie_val.encode("latin1")))
+                        except Exception:
+                            pass
+                    if should_no_cache:
+                        if b"cache-control" not in header_names:
+                            raw_headers.append((b"cache-control", b"no-cache, no-store, must-revalidate"))
+                        if b"pragma" not in header_names:
+                            raw_headers.append((b"pragma", b"no-cache"))
+                    elif should_cache_img and resp_status < 400:
+                        if b"cache-control" not in header_names:
+                            raw_headers.append((b"cache-control", b"public, max-age=604800"))
+                    message["headers"] = raw_headers
+            await send(message)
+
+        await self.app(scope, receive, custom_send)
 
 
 def is_origin_allowed(headers: Any, client_ip: str = "") -> bool:
@@ -613,7 +868,7 @@ def is_origin_allowed(headers: Any, client_ip: str = "") -> bool:
     if not headers:
         return True
     origin = headers.get("origin")
-    sec_fetch_site = headers.get("sec-fetch-site")
+    sec_fetch_site = (headers.get("sec-fetch-site") or "").strip().lower()
     user_agent = headers.get("user-agent", "")
     is_desktop = any(x in user_agent for x in ("Windows NT", "Macintosh", "X11"))
 
@@ -623,8 +878,8 @@ def is_origin_allowed(headers: Any, client_ip: str = "") -> bool:
 
     if origin:
         clean_origin = origin.strip().lower()
-        # Sandboxed desktop iframes send Origin: null
-        if clean_origin == "null":
+        # Sandboxed desktop iframes send Origin: null; Android WebView sends Origin: null or Origin: file://
+        if clean_origin in ("null", "file://"):
             if is_desktop or (client_ip in ("127.0.0.1", "::1", "localhost")):
                 return False
             # Allow Android WebView (User-Agent contains Android)
@@ -635,7 +890,7 @@ def is_origin_allowed(headers: Any, client_ip: str = "") -> bool:
                 host = (parsed.hostname or "").lower()
                 local_ip = get_local_ip().lower()
                 allowed = {"localhost", "127.0.0.1", "::1", local_ip}
-                if host in allowed or host.endswith("getpcdeck.com"):
+                if host in allowed or host == "getpcdeck.com" or host.endswith(".getpcdeck.com"):
                     return True
                 try:
                     ip_obj = ipaddress.ip_address(host)
@@ -646,6 +901,8 @@ def is_origin_allowed(headers: Any, client_ip: str = "") -> bool:
                 return False
             except Exception:
                 return False
+        # Fail closed on non-http/https schemes (file://, chrome-extension://, etc.)
+        return False
     # Absence of Origin header corresponds to native app, curl, or desktop test client
     return True
 
@@ -700,6 +957,7 @@ class AndroidWebViewCorsMiddleware:
         await self.app(scope, receive, send)
 
 
+app.add_middleware(TrackClientAndSetTokenMiddleware)
 app.add_middleware(AndroidWebViewCorsMiddleware)
 
 
@@ -724,34 +982,13 @@ def is_trusted_client(client_ip: Optional[str], token: Optional[str]) -> bool:
 
 
 def is_client_authorized(client_ip: Optional[str], token: Optional[str], headers: Optional[Any] = None) -> bool:
-    """Check if client is authorized either via token or previously authenticated IP on local network."""
+    """Check if client is authorized either via token or previously token-authenticated IP."""
     if headers and not is_origin_allowed(headers, client_ip or ""):
         return False
     if is_trusted_client(client_ip, token):
         return True
     if client_ip and client_ip in _authenticated_ips:
         return True
-    if client_ip:
-        try:
-            ip_obj = ipaddress.ip_address(client_ip.split("%")[0])
-            if hasattr(ip_obj, "ipv4_mapped") and ip_obj.ipv4_mapped:
-                ip_obj = ip_obj.ipv4_mapped
-            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or (ip_obj.version == 4 and ip_obj in CGNAT_NET):
-                _authenticated_ips.add(client_ip)
-                return True
-            # For IPv6, check if client belongs to host's local /64 router subnet
-            if ip_obj.version == 6:
-                try:
-                    client_net = ipaddress.ip_network(f"{ip_obj}/64", strict=False)
-                    for iface in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
-                        host_ip = ipaddress.ip_address(iface[4][0].split("%")[0])
-                        if host_ip in client_net:
-                            _authenticated_ips.add(client_ip)
-                            return True
-                except Exception:
-                    pass
-        except Exception:
-            pass
     return False
 
 
@@ -818,12 +1055,6 @@ def start_udp_discovery_daemon():
 
 # Auto-launch discovery daemon on startup
 start_udp_discovery_daemon()
-
-# Auto-launch virtual webcam standby loop so DirectShow device is always active & ready for Chrome/Discord/Zoom
-try:
-    camera_streamer.start_standby()
-except Exception:
-    pass
 
 
 # Transfers Directory on PC (Default: Downloads/PCDeck_Transfers, user-configurable via ~/.pcdeck/app_settings.json)
@@ -1158,10 +1389,15 @@ def find_static_file(filename: str) -> Optional[str]:
     return None
 
 
-# Global connected client Pro status
+# Global connected client Pro status & time-bounded 3-minute preview lease (1 per 3 days)
 client_is_pro = False
+_pro_preview_until = 0.0
+_PRO_PREVIEW_MAX_SECONDS = 185.0
+_PRO_PREVIEW_COOLDOWN_SECONDS = 3 * 24 * 3600
+PREVIEW_STATE_FILE = os.path.join(SECURITY_DIR, "preview_state.json")
 
-def is_pro_client() -> bool:
+
+def _has_permanent_pro_license() -> bool:
     global client_is_pro
     try:
         from server.license_manager import verify_license
@@ -1172,27 +1408,67 @@ def is_pro_client() -> bool:
     return client_is_pro
 
 
+def is_pro_preview_active() -> bool:
+    return time.monotonic() < _pro_preview_until
+
+
+def get_pro_preview_remaining_seconds() -> int:
+    """Return remaining seconds of the active 3-min Pro Preview lease (0 if inactive)."""
+    if not is_pro_preview_active():
+        return 0
+    return max(1, int(round(_pro_preview_until - time.monotonic())))
+
+
+def get_preview_cooldown_remaining() -> float:
+    """Return remaining seconds of the 3-day Pro Preview cooldown (0.0 if eligible)."""
+    try:
+        if os.path.exists(PREVIEW_STATE_FILE):
+            with open(PREVIEW_STATE_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            last_ts = float(data.get("last_preview_epoch", 0.0) or 0.0)
+            elapsed = time.time() - last_ts
+            if 0.0 <= elapsed < _PRO_PREVIEW_COOLDOWN_SECONDS:
+                return float(_PRO_PREVIEW_COOLDOWN_SECONDS - elapsed)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _record_preview_used():
+    try:
+        os.makedirs(os.path.dirname(PREVIEW_STATE_FILE), exist_ok=True)
+        with open(PREVIEW_STATE_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"last_preview_epoch": time.time()}, fh)
+    except Exception:
+        pass
+
+
+def set_pro_preview(active: bool, duration_s: float = _PRO_PREVIEW_MAX_SECONDS) -> Tuple[bool, float]:
+    global _pro_preview_until
+    if active:
+        if is_pro_preview_active():
+            return True, 0.0
+        rem = get_preview_cooldown_remaining()
+        if rem > 0.0:
+            return False, rem
+        bounded = max(1.0, min(float(_PRO_PREVIEW_MAX_SECONDS), float(duration_s)))
+        _pro_preview_until = time.monotonic() + bounded
+        _record_preview_used()
+        return True, 0.0
+    _pro_preview_until = 0.0
+    return True, 0.0
+
+
+def is_pro_client() -> bool:
+    return _has_permanent_pro_license() or is_pro_preview_active()
+
+
 def broadcast_pro_status(active: bool):
     """Notify all connected mobile/web WebSocket clients about PC Pro unlock status."""
-    global _server_event_loop
     if not active_connections:
         return
     msg = f"pro_unlocked,{1 if active else 0}"
-    try:
-        loop = _server_event_loop
-        if loop and loop.is_running():
-            async def _send_all():
-                dead = []
-                for ws in list(active_connections):
-                    try:
-                        await ws.send_text(msg)
-                    except Exception:
-                        dead.append(ws)
-                for ws in dead:
-                    active_connections.discard(ws)
-            asyncio.run_coroutine_threadsafe(_send_all(), loop)
-    except Exception:
-        pass
+    _broadcast_text_cross_loop(active_connections, msg)
 
 
 def set_pro_client(active: bool):
@@ -1206,8 +1482,6 @@ async def get_ping(request: Request):
     """Ultra-fast instant health-check endpoint for parallel HTTP subnet scanning."""
     client_ip = request.client.host if request.client else ""
     origin_ok = is_origin_allowed(request.headers, client_ip)
-    if origin_ok and client_ip:
-        _authenticated_ips.add(client_ip)
     live_ip = get_local_ip()
     return {
         "status": "ok",
@@ -1217,8 +1491,10 @@ async def get_ping(request: Request):
         "port": SERVER_PORT,
         "ssl_port": SERVER_SSL_PORT,
         "version": SERVER_VERSION,
+        "version_code": SERVER_VERSION_CODE,
         "token": get_pairing_token() if origin_ok else "",
-        "pro_active": is_pro_client(),
+        "pro_active": _has_permanent_pro_license(),
+        "preview_remaining_sec": get_pro_preview_remaining_seconds() if origin_ok else 0,
     }
 
 
@@ -1228,7 +1504,7 @@ async def get_info():
     cur_x, cur_y = controller.get_cursor_pos()
     mon = streamer.monitor_info
     live_ip = get_local_ip()
-    net_health = wifi_latency_manager.get_network_health() if wifi_latency_manager else {"active": False, "status": "Standby"}
+    net_health = wifi_latency_manager.get_network_health(cached_only=True) if wifi_latency_manager else {"active": False, "status": "Standby"}
     return {
         "status": "online",
         "name": socket.gethostname(),
@@ -1240,7 +1516,8 @@ async def get_info():
         "token": get_pairing_token(),
         "transfer_dir": get_transfer_dir(),
         "clients_connected": get_unique_client_count(),
-        "pro_active": is_pro_client(),
+        "pro_active": _has_permanent_pro_license(),
+        "preview_remaining_sec": get_pro_preview_remaining_seconds(),
         "network": net_health,
         "screen": {
             "width": mon["width"],
@@ -1256,7 +1533,8 @@ async def get_info():
 async def short_connect_redirect(t: Optional[str] = None, token: Optional[str] = None):
     """Ultra-compact QR redirect gateway: /c?t=... -> /connect?token=..."""
     tok = t or token or get_pairing_token()
-    return RedirectResponse(url=f"/connect?token={tok}", status_code=302)
+    safe_tok = urllib.parse.quote(str(tok), safe="")
+    return RedirectResponse(url=f"/connect?token={safe_tok}", status_code=302)
 
 
 @app.get("/api/qr")
@@ -1272,7 +1550,7 @@ async def get_qr():
 @app.get("/api/screen/shot.jpg")
 async def get_screenshot(q: int = 50, scale: float = 0.75):
     """Single screen snapshot endpoint."""
-    jpeg_bytes, _, _ = streamer.grab_single_frame(quality=q, scale=scale)
+    jpeg_bytes, _, _ = await asyncio.to_thread(streamer.grab_single_frame, quality=q, scale=scale)
     return Response(content=jpeg_bytes, media_type="image/jpeg")
 
 
@@ -1402,7 +1680,7 @@ async def upload_file_stream(
     if raw_dest:
         try:
             cand = os.path.abspath(urllib.parse.unquote_plus(raw_dest))
-            if os.path.exists(cand) and os.path.isdir(cand):
+            if os.path.exists(cand) and os.path.isdir(cand) and not _is_sensitive_system_path(cand):
                 target_directory = cand
         except Exception:
             pass
@@ -1497,7 +1775,7 @@ async def upload_file_to_folder(
     if raw_dest:
         try:
             cand = os.path.abspath(urllib.parse.unquote_plus(raw_dest))
-            if os.path.exists(cand) and os.path.isdir(cand):
+            if os.path.exists(cand) and os.path.isdir(cand) and not _is_sensitive_system_path(cand):
                 target_directory = cand
         except Exception:
             pass
@@ -1602,44 +1880,81 @@ async def download_any_file(
     request: Request,
     path: Optional[str] = None,
 ):
-    """Download any specified file from PC to phone with high-speed non-blocking FileResponse and HTTP Range support."""
+    """Download any specified file from PC to phone with HTTP 206 Byte-Range and CORS support."""
+    cors_headers = _build_media_cors_headers(request, "GET, POST, OPTIONS, HEAD")
     if request.method == "OPTIONS":
-        return Response(status_code=200, headers={"Accept-Ranges": "bytes", "Allow": "GET, POST, OPTIONS, HEAD"})
+        return Response(status_code=200, headers={**cors_headers, "Allow": "GET, POST, OPTIONS, HEAD"})
 
     raw_path = path or request.query_params.get("path") or ""
-    if not raw_path:
-        return JSONResponse(status_code=404, content={"error": "File not found"})
-
-    target_path = None
-    candidates = [
-        raw_path,
-        urllib.parse.unquote(raw_path),
-        urllib.parse.unquote_plus(raw_path),
-    ]
-    for c in candidates:
-        try:
-            cand_abs = os.path.abspath(c)
-            if os.path.exists(cand_abs) and os.path.isfile(cand_abs):
-                target_path = cand_abs
-                break
-        except Exception:
-            continue
-
-    if not target_path or not os.path.isfile(target_path):
+    target_path = _resolve_safe_existing_file(raw_path)
+    if not target_path:
         return JSONResponse(status_code=404, content={"error": "File not found"})
 
     try:
         clean_filename = os.path.basename(target_path)
+        file_size = os.path.getsize(target_path)
+        ascii_fallback = clean_filename.encode("ascii", "ignore").decode("ascii").replace('"', "'") or "download.bin"
+        quoted_utf8 = urllib.parse.quote(clean_filename, safe="")
+        disp_val = f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quoted_utf8}'
+        base_headers = {
+            **cors_headers,
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": disp_val,
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "X-Content-Type-Options": "nosniff",
+        }
+
+        if request.method == "HEAD":
+            return Response(
+                status_code=200,
+                media_type="application/octet-stream",
+                headers={**base_headers, "Content-Length": str(file_size)},
+            )
+
+        range_header = request.headers.get("range") or request.headers.get("Range")
+        if range_header and file_size > 0:
+            start, end, satisfiable = _parse_range(range_header, file_size)
+            if not satisfiable:
+                return Response(
+                    status_code=416,
+                    headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+                )
+            content_length = (end - start) + 1
+
+            async def _range_iter():
+                remaining = content_length
+                chunk_size = 262144
+                with open(target_path, "rb") as fh:
+                    fh.seek(start)
+                    while remaining > 0:
+                        to_read = chunk_size if remaining > chunk_size else remaining
+                        buf = await asyncio.to_thread(fh.read, to_read)
+                        if not buf:
+                            break
+                        remaining -= len(buf)
+                        yield buf
+
+            return StreamingResponse(
+                _range_iter(),
+                status_code=206,
+                media_type="application/octet-stream",
+                headers={
+                    **base_headers,
+                    "Content-Range": f"bytes {start}-{end}/{file_size}",
+                    "Content-Length": str(content_length),
+                },
+            )
+
         return FileResponse(
             path=target_path,
             filename=clean_filename,
             media_type="application/octet-stream",
             content_disposition_type="attachment",
             headers={
+                **cors_headers,
                 "Accept-Ranges": "bytes",
                 "Cache-Control": "no-cache, no-store, must-revalidate",
                 "X-Content-Type-Options": "nosniff",
-                "Connection": "close",
             },
         )
     except Exception as e:
@@ -1653,39 +1968,16 @@ async def stream_media_file(
     path: Optional[str] = None,
 ):
     """In-Place Instant Media Streaming: streams video/audio directly from PC disk to phone/browser with HTTP 206 Partial Content (Byte-Range)."""
+    cors_headers = _build_media_cors_headers(request, "GET, POST, OPTIONS, HEAD")
     if request.method == "OPTIONS":
         return Response(
             status_code=200,
-            headers={
-                "Access-Control-Allow-Origin": "*",
-                "Access-Control-Allow-Methods": "GET, POST, OPTIONS, HEAD",
-                "Access-Control-Allow-Headers": "Range, Accept-Ranges, Content-Range, Content-Type, Origin, Accept",
-                "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
-                "Accept-Ranges": "bytes",
-                "Allow": "GET, POST, OPTIONS, HEAD",
-            },
+            headers={**cors_headers, "Allow": "GET, POST, OPTIONS, HEAD"},
         )
 
     raw_path = path or request.query_params.get("path") or ""
-    if not raw_path:
-        return JSONResponse(status_code=404, content={"error": "File not found"})
-
-    target_path = None
-    candidates = [
-        raw_path,
-        urllib.parse.unquote(raw_path),
-        urllib.parse.unquote_plus(raw_path),
-    ]
-    for c in candidates:
-        try:
-            cand_abs = os.path.abspath(c)
-            if os.path.exists(cand_abs) and os.path.isfile(cand_abs):
-                target_path = cand_abs
-                break
-        except Exception:
-            continue
-
-    if not target_path or not os.path.isfile(target_path):
+    target_path = _resolve_safe_existing_file(raw_path)
+    if not target_path:
         return JSONResponse(status_code=404, content={"error": "File not found"})
 
     # Guess MIME type
@@ -1718,18 +2010,14 @@ async def stream_media_file(
 
     try:
         clean_filename = os.path.basename(target_path)
-        return FileResponse(
+        return FastFileResponse(
             path=target_path,
             filename=clean_filename,
             media_type=media_type,
             content_disposition_type="inline",
             headers={
-                "Access-Control-Allow-Origin": "*",
-                "Access-Control-Allow-Methods": "GET, POST, OPTIONS, HEAD",
-                "Access-Control-Allow-Headers": "Range, Accept-Ranges, Content-Range, Content-Type, Origin, Accept",
-                "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
-                "Accept-Ranges": "bytes",
-                "Cache-Control": "public, max-age=3600",
+                **cors_headers,
+                "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
             },
         )
@@ -1745,38 +2033,28 @@ async def get_sidecar_subtitles(
 ):
     """Finds and serves matching sidecar subtitle files (.srt or .vtt) in WebVTT format for browser video playback."""
     cors_sub_headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Range, Accept-Ranges, Content-Type, Origin, Accept",
+        **_build_media_cors_headers(request, "GET, POST, OPTIONS"),
         "Cache-Control": "public, max-age=3600",
     }
     if request.method == "OPTIONS":
         return Response(status_code=200, headers=cors_sub_headers)
 
     raw_path = path or request.query_params.get("path") or ""
-    if not raw_path:
+    if _is_unsafe_fs_input(raw_path):
         return Response(content="WEBVTT\n\n", media_type="text/vtt", headers=cors_sub_headers)
 
-    target_path = None
-    candidates = [
-        raw_path,
-        urllib.parse.unquote(raw_path),
-        urllib.parse.unquote_plus(raw_path),
-    ]
-    for c in candidates:
-        try:
-            cand_abs = os.path.abspath(c)
-            if os.path.exists(cand_abs) and os.path.isfile(cand_abs):
-                target_path = cand_abs
-                break
-        except Exception:
-            continue
-
+    target_path = _resolve_safe_existing_file(raw_path)
     if not target_path:
+        cand = urllib.parse.unquote(raw_path)
+        if _is_unsafe_fs_input(cand):
+            return Response(content="WEBVTT\n\n", media_type="text/vtt", headers=cors_sub_headers)
         try:
-            target_path = os.path.abspath(urllib.parse.unquote(raw_path))
+            real_cand = os.path.realpath(cand)
+            if _is_sensitive_system_path(real_cand):
+                return Response(content="WEBVTT\n\n", media_type="text/vtt", headers=cors_sub_headers)
+            target_path = real_cand
         except Exception:
-            target_path = os.path.abspath(raw_path)
+            return Response(content="WEBVTT\n\n", media_type="text/vtt", headers=cors_sub_headers)
 
     base, _ = os.path.splitext(target_path)
     vtt_path = base + ".vtt"
@@ -1854,8 +2132,8 @@ async def download_batch_zip(request: Request, paths: Optional[List[str]] = None
     )
 
 
-@app.api_route("/api/fs/delete-batch", methods=["GET", "POST", "DELETE", "OPTIONS"])
-@app.api_route("/api/fs/delete-batch/", methods=["GET", "POST", "DELETE", "OPTIONS"])
+@app.api_route("/api/fs/delete-batch", methods=["POST", "DELETE", "OPTIONS"])
+@app.api_route("/api/fs/delete-batch/", methods=["POST", "DELETE", "OPTIONS"])
 async def delete_batch_items(request: Request, paths: Optional[List[str]] = None):
     """Delete multiple marked files or folders in one operation."""
     if request.method == "OPTIONS":
@@ -1882,6 +2160,9 @@ async def delete_batch_items(request: Request, paths: Optional[List[str]] = None
         except Exception:
             p_clean = p
         try:
+            if _is_sensitive_system_path(p_clean):
+                errors.append(f"{os.path.basename(p_clean)}: Protected system path")
+                continue
             if os.path.exists(p_clean):
                 if os.path.isdir(p_clean):
                     shutil.rmtree(p_clean)
@@ -1909,8 +2190,8 @@ def _perform_open_file(target: str):
         return JSONResponse(status_code=400, content={"error": str(e)})
 
 
-@app.api_route("/api/fs/open", methods=["GET", "POST", "OPTIONS"])
-@app.api_route("/api/fs/open/", methods=["GET", "POST", "OPTIONS"])
+@app.api_route("/api/fs/open", methods=["POST", "OPTIONS"])
+@app.api_route("/api/fs/open/", methods=["POST", "OPTIONS"])
 async def open_file_on_pc(request: Request, path: Optional[str] = None):
     """Launch or open a file on PC with default associated program, or open folder in Explorer."""
     if request.method == "OPTIONS":
@@ -1926,8 +2207,8 @@ async def open_file_on_pc(request: Request, path: Optional[str] = None):
     return _perform_open_file(target)
 
 
-@app.api_route("/api/fs/open-location", methods=["GET", "POST", "OPTIONS"])
-@app.api_route("/api/fs/open-location/", methods=["GET", "POST", "OPTIONS"])
+@app.api_route("/api/fs/open-location", methods=["POST", "OPTIONS"])
+@app.api_route("/api/fs/open-location/", methods=["POST", "OPTIONS"])
 async def open_file_location_on_pc(request: Request, path: Optional[str] = None):
     """Open Windows Explorer on PC showing or selecting the specified file or folder."""
     if request.method == "OPTIONS":
@@ -1970,8 +2251,8 @@ async def open_file_location_on_pc(request: Request, path: Optional[str] = None)
             return JSONResponse(status_code=400, content={"error": str(e2)})
 
 
-@app.api_route("/api/fs/open-transfers-folder", methods=["GET", "POST", "OPTIONS"])
-@app.api_route("/api/fs/open-transfers-folder/", methods=["GET", "POST", "OPTIONS"])
+@app.api_route("/api/fs/open-transfers-folder", methods=["POST", "OPTIONS"])
+@app.api_route("/api/fs/open-transfers-folder/", methods=["POST", "OPTIONS"])
 async def open_transfers_folder_on_pc():
     """Directly open the configured PC Transfers directory in Windows Explorer."""
     try:
@@ -2012,6 +2293,11 @@ def _parse_range(range_header: Optional[str], file_size: int):
     return start, end, True
 
 
+class FastFileResponse(FileResponse):
+    """256KB chunk size cuts async thread handoffs 4x for LAN media & APK streaming."""
+    chunk_size = 262144
+
+
 def serve_resumable(
     path: str,
     download_name: str,
@@ -2020,7 +2306,7 @@ def serve_resumable(
 ):
     """Stream a file with native asynchronous byte-range resume support.
 
-    Uses Starlette's FileResponse which natively handles:
+    Uses Starlette's FileResponse with 256KB chunks which natively handles:
     - Non-blocking async file streaming via anyio (preventing generator deadlocks)
     - Full HTTP byte-range slicing (206 Partial Content, Range, Accept-Ranges: bytes)
     - Reliable mobile browser and Android DownloadManager downloads over Wi-Fi
@@ -2029,11 +2315,12 @@ def serve_resumable(
         return JSONResponse(status_code=404, content={"error": f"{download_name} not found"})
 
     headers = {
-        "Cache-Control": "public, max-age=3600",
+        "Cache-Control": "no-store, must-revalidate",
         "X-Content-Type-Options": "nosniff",
         "Access-Control-Allow-Origin": "*",
+        "Content-Encoding": "identity",
     }
-    return FileResponse(
+    return FastFileResponse(
         path=path,
         filename=download_name,
         media_type=media_type,
@@ -2166,6 +2453,8 @@ def perform_delete_item(target: str):
             target = os.path.abspath(target)
     if not target or not os.path.exists(target):
         return JSONResponse(status_code=404, content={"error": "Path not found"})
+    if _is_sensitive_system_path(target):
+        return JSONResponse(status_code=403, content={"error": "Protected system path"})
     try:
         if os.path.isdir(target):
             shutil.rmtree(target)
@@ -2176,8 +2465,8 @@ def perform_delete_item(target: str):
         return JSONResponse(status_code=400, content={"error": str(e)})
 
 
-@app.api_route("/api/fs/delete", methods=["GET", "POST", "DELETE", "OPTIONS"])
-@app.api_route("/api/fs/delete/", methods=["GET", "POST", "DELETE", "OPTIONS"])
+@app.api_route("/api/fs/delete", methods=["POST", "DELETE", "OPTIONS"])
+@app.api_route("/api/fs/delete/", methods=["POST", "DELETE", "OPTIONS"])
 async def delete_any_item(request: Request, path: Optional[str] = None):
     """Delete a file or directory on PC."""
     if request.method == "OPTIONS":
@@ -2193,8 +2482,8 @@ async def delete_any_item(request: Request, path: Optional[str] = None):
     return perform_delete_item(target)
 
 
-@app.api_route("/api/fs/mkdir", methods=["GET", "POST", "OPTIONS"])
-@app.api_route("/api/fs/mkdir/", methods=["GET", "POST", "OPTIONS"])
+@app.api_route("/api/fs/mkdir", methods=["POST", "OPTIONS"])
+@app.api_route("/api/fs/mkdir/", methods=["POST", "OPTIONS"])
 async def make_directory(
     request: Request,
     parent_dir: Optional[str] = None,
@@ -2231,8 +2520,8 @@ async def make_directory(
         return JSONResponse(status_code=400, content={"error": str(e)})
 
 
-@app.api_route("/api/fs/rename", methods=["GET", "POST", "OPTIONS"])
-@app.api_route("/api/fs/rename/", methods=["GET", "POST", "OPTIONS"])
+@app.api_route("/api/fs/rename", methods=["POST", "OPTIONS"])
+@app.api_route("/api/fs/rename/", methods=["POST", "OPTIONS"])
 async def rename_item(
     request: Request,
     old_path: Optional[str] = None,
@@ -2258,6 +2547,8 @@ async def rename_item(
             o_path = os.path.abspath(o_path)
     if not o_path or not os.path.exists(o_path):
         return JSONResponse(status_code=404, content={"error": "Original path not found"})
+    if _is_sensitive_system_path(o_path):
+        return JSONResponse(status_code=403, content={"error": "Protected system path"})
     clean_name = sanitize_windows_filename(n_name)
     if not clean_name:
         return JSONResponse(status_code=400, content={"error": "Invalid new name"})
@@ -2303,7 +2594,10 @@ def trigger_store_review_safely() -> bool:
             try:
                 os.startfile("ms-windows-store://review/?ProductId=9P4BK16LBGLS")
             except Exception:
-                subprocess.Popen(["cmd", "/c", "start", "", "ms-windows-store://review/?ProductId=9P4BK16LBGLS"], shell=True)
+                subprocess.Popen(
+                    ["cmd", "/c", "start", "", "ms-windows-store://review/?ProductId=9P4BK16LBGLS"],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
         else:
             import webbrowser
             webbrowser.open("https://apps.microsoft.com/detail/9P4BK16LBGLS")
@@ -2332,15 +2626,21 @@ async def delete_file_legacy(filename: str):
 
 @app.get("/")
 async def get_root(request: Request):
-    """Serve the Web Control interface (index.html) with auto-auth and token cookie."""
+    """Serve the Web Control interface (index.html) with token cookie."""
     client_ip = request.client.host if request.client else ""
     token = request.query_params.get("token") or request.query_params.get("t")
-    if client_ip:
-        _authenticated_ips.add(client_ip)
+    if token:
+        is_trusted_client(client_ip, token)
     index_file = find_static_file("index.html") or os.path.join(STATIC_DIR, "index.html")
     if not os.path.isfile(index_file):
         return HTMLResponse("<h3>PCDeck Web Remote: index.html not found</h3>", status_code=404)
-    response = FileResponse(index_file)
+    response = FileResponse(
+        index_file,
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
     tok = token or get_pairing_token()
     if tok:
         response.set_cookie(key="pcdeck_token", value=tok, max_age=86400 * 30, path="/", samesite="lax")
@@ -2429,12 +2729,18 @@ async def get_connect_gateway(request: Request):
     """Serve the pairing gateway (Download APK vs Launch Web Remote)."""
     client_ip = request.client.host if request.client else ""
     token = request.query_params.get("token") or request.query_params.get("t")
-    if client_ip:
-        _authenticated_ips.add(client_ip)
+    if token:
+        is_trusted_client(client_ip, token)
     connect_file = find_static_file("connect.html") or find_static_file("index.html")
     if not connect_file:
         return HTMLResponse("<h3>PCDeck: connect.html not found</h3>", status_code=404)
-    response = FileResponse(connect_file)
+    response = FileResponse(
+        connect_file,
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
     tok = token or get_pairing_token()
     if tok:
         response.set_cookie(key="pcdeck_token", value=tok, max_age=86400 * 30, path="/", samesite="lax")
@@ -2619,7 +2925,10 @@ def dispatch_command(data: str):
                 print(f"[System] PC Shutdown initiated by connected client")
                 try:
                     if sys.platform == "win32":
-                        subprocess.Popen(["shutdown", "/s", "/t", "0"], shell=True)
+                        subprocess.Popen(
+                            ["shutdown", "/s", "/t", "0"],
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
                     elif sys.platform == "darwin":
                         subprocess.Popen(["osascript", "-e", 'tell app "System Events" to shut down'])
                     else:
@@ -2633,7 +2942,10 @@ def dispatch_command(data: str):
                     try:
                         os.startfile("ms-windows-store://review/?ProductId=9P4BK16LBGLS")
                     except Exception:
-                        subprocess.Popen(["cmd", "/c", "start", "", "ms-windows-store://review/?ProductId=9P4BK16LBGLS"], shell=True)
+                        subprocess.Popen(
+                            ["cmd", "/c", "start", "", "ms-windows-store://review/?ProductId=9P4BK16LBGLS"],
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
                 else:
                     import webbrowser
                     webbrowser.open("https://apps.microsoft.com/detail/9P4BK16LBGLS")
@@ -2645,6 +2957,10 @@ def dispatch_command(data: str):
             from server.license_manager import verify_license
             if not verify_license().get("pro_active", False):
                 client_is_pro = False
+
+        elif cmd == "pro_preview" and len(parts) >= 2:
+            enabled = parts[1].strip().lower() in ("1", "true", "on")
+            set_pro_preview(enabled)
 
 
 def dispatch_binary_command_sync(raw_bytes: bytes) -> Optional[bytes]:
@@ -3152,14 +3468,7 @@ async def broadcast_phone_command(cmd_str: str):
     """Send reverse control command to all active mobile WebSocket clients."""
     if not active_connections:
         return
-    dead = []
-    for ws in list(active_connections):
-        try:
-            await ws.send_text(cmd_str)
-        except Exception:
-            dead.append(ws)
-    for ws in dead:
-        active_connections.discard(ws)
+    _broadcast_text_cross_loop(active_connections, cmd_str)
 
 
 @app.get("/api/phone/status")
@@ -3223,30 +3532,26 @@ async def websocket_endpoint(websocket: WebSocket):
     is_authed = is_client_authorized(client_ip, token)
 
     await websocket.accept()
-    if client_ip:
-        for old_ws in list(active_connections):
-            if old_ws != websocket:
-                try:
-                    old_host = getattr(getattr(old_ws, "client", None), "host", None)
-                    if old_host == client_ip:
-                        active_connections.discard(old_ws)
-                        try:
-                            asyncio.create_task(old_ws.close(code=1000, reason="Superseded by new connection"))
-                        except Exception:
-                            pass
-                except Exception:
-                    active_connections.discard(old_ws)
-    active_connections.add(websocket)
+    _close_superseded_ws(active_connections, websocket, client_ip, code=1000, reason="Superseded by new connection")
+    _register_ws(active_connections, websocket)
 
     if wifi_latency_manager:
         wifi_latency_manager.optimize_socket_for_low_latency(websocket)
 
-    # Automatically notify client if PC Host has Pro unlocked
-    if is_pro_client():
+    # Automatically notify client only if PC Host has a permanent Pro license,
+    # or share remaining active 3-min preview countdown separately for HTTP<->HTTPS sync.
+    if _has_permanent_pro_license():
         try:
             await websocket.send_text("pro_unlocked,1")
         except Exception:
             pass
+    else:
+        preview_rem = get_pro_preview_remaining_seconds()
+        if preview_rem > 0:
+            try:
+                await websocket.send_text(f"pro_preview_sync,{preview_rem}")
+            except Exception:
+                pass
 
     try:
         while True:
@@ -3328,13 +3633,23 @@ async def websocket_endpoint(websocket: WebSocket):
                         pass
             elif data == "pro_check" or data.startswith("pro_status,"):
                 from server.license_manager import verify_license
-                host_pro = is_pro_client() or verify_license().get("pro_active", False)
+                host_pro = _has_permanent_pro_license() or verify_license().get("pro_active", False)
                 if host_pro:
                     set_pro_client(True)
                     await websocket.send_text("pro_unlocked,1")
                 else:
                     set_pro_client(False)
                     await websocket.send_text("pro_unlocked,0")
+                continue
+            elif data.startswith("pro_preview,"):
+                enabled = data.split(",", 1)[1].strip().lower() in ("1", "true", "on")
+                ok, rem = set_pro_preview(enabled)
+                if enabled and not ok:
+                    days_left = max(1, math.ceil(rem / 86400.0))
+                    try:
+                        await websocket.send_text(f"pro_preview_cooldown,{days_left}")
+                    except Exception:
+                        pass
                 continue
             elif data.startswith("pro_auth,"):
                 parts = data.split(",")
@@ -3393,7 +3708,7 @@ async def websocket_endpoint(websocket: WebSocket):
     except (WebSocketDisconnect, asyncio.CancelledError, Exception):
         pass
     finally:
-        active_connections.discard(websocket)
+        _unregister_ws(active_connections, websocket)
         # Clean state teardown: release any held WASD directions, gamepad buttons, or mouse locks
         try:
             if gamepad_manager:
@@ -3449,7 +3764,7 @@ async def mic_stream_post(request: Request):
     """High-speed chunked HTTP POST endpoint for phone microphone streaming (100% firewall-safe)."""
     client_ip = request.client.host if request.client else ""
     token = request.query_params.get("token") or request.headers.get("x-pcdeck-token") or request.cookies.get("pcdeck_token")
-    if not is_client_authorized(client_ip, token):
+    if not is_client_authorized(client_ip, token, request.headers):
         return JSONResponse(status_code=403, content={"error": "Unauthorized"})
 
     print("[MicStream] Phone connected to HTTP audio stream!", flush=True)
@@ -3496,8 +3811,13 @@ async def websocket_cam_endpoint(websocket: WebSocket):
                 if text_cmd.startswith("cfg,"):
                     parts = text_cmd.split(",")
                     if len(parts) >= 4:
-                        w, h, fps = int(parts[1]), int(parts[2]), int(parts[3])
-                        camera_streamer.start_camera(width=w, height=h, fps=fps)
+                        try:
+                            w = max(160, min(3840, int(parts[1])))
+                            h = max(120, min(2160, int(parts[2])))
+                            fps = max(1, min(120, int(parts[3])))
+                            camera_streamer.start_camera(width=w, height=h, fps=fps)
+                        except (ValueError, TypeError):
+                            pass
                 elif text_cmd.startswith("flip,"):
                     parts = text_cmd.split(",")
                     if len(parts) >= 2:
@@ -3522,20 +3842,8 @@ async def websocket_screen_endpoint(websocket: WebSocket):
         return
 
     await websocket.accept()
-    if client_ip:
-        for old_ws in list(screen_connections):
-            if old_ws != websocket:
-                try:
-                    old_host = getattr(getattr(old_ws, "client", None), "host", None)
-                    if old_host == client_ip:
-                        screen_connections.discard(old_ws)
-                        try:
-                            asyncio.create_task(old_ws.close(code=1000, reason="Superseded by new screen stream"))
-                        except Exception:
-                            pass
-                except Exception:
-                    screen_connections.discard(old_ws)
-    screen_connections.add(websocket)
+    _close_superseded_ws(screen_connections, websocket, client_ip, code=1000, reason="Superseded by new screen stream")
+    _register_ws(screen_connections, websocket)
     client_key = id(websocket)
     streamer.acquire(client_key)
 
@@ -3571,13 +3879,14 @@ async def websocket_screen_endpoint(websocket: WebSocket):
     except Exception:
         pass
 
-    # Instantly deliver the latest frame so the client renders in <10ms without a black/loading screen
-    initial_jpeg, initial_id = streamer.get_latest_frame()
+    # Capture a fresh frame on connect so resumed/reconnected clients never flash a stale frame
+    initial_jpeg = b""
+    try:
+        initial_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
+    except Exception:
+        pass
     if not initial_jpeg:
-        try:
-            initial_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
-        except Exception:
-            pass
+        initial_jpeg, _ = streamer.get_latest_frame()
     if initial_jpeg:
         await safe_send_bytes(initial_jpeg)
 
@@ -3591,23 +3900,22 @@ async def websocket_screen_endpoint(websocket: WebSocket):
     except Exception:
         pass
 
-    # In-flight frame flow control to completely eliminate TCP bufferbloat and support 120 FPS pipelining
+    # In-flight frame flow control to completely eliminate TCP bufferbloat while preserving responsive pipelining
     client_ready_event = asyncio.Event()
     client_ready_event.set()
     client_has_acked_frame = False
     is_paused = False
     in_flight_count = 0
-    max_in_flight = 3 if streamer.fps_limit >= 60 else 2
+    max_in_flight = 2 if streamer.fps_limit >= 60 else 1
     last_ack_time = time.time()
 
-    cur_max_in_flight = 3 if streamer.fps_limit >= 60 else 2
+    cur_max_in_flight = max_in_flight
 
     async def send_frames():
         nonlocal client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight
         last_sent_id = -1
         last_keepalive_at = time.time()
         last_sent_time = time.time()
-        initial_burst = 5
         while True:
             try:
                 if is_paused:
@@ -3619,7 +3927,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                 jpeg, frame_id = streamer.get_latest_frame()
 
                 # If no newer frame is ready yet, wait on the async frame_event with a tight timeout
-                if (frame_id == last_sent_id or not jpeg) and not (initial_burst > 0):
+                if frame_id == last_sent_id or not jpeg:
                     wait_timeout = max(0.015, 1.0 / max(10, streamer.fps_limit))
                     try:
                         await asyncio.wait_for(frame_event.wait(), timeout=wait_timeout)
@@ -3639,22 +3947,19 @@ async def websocket_screen_endpoint(websocket: WebSocket):
 
                 # If client hasn't acknowledged receiving a frame yet, re-send every 450ms so static screens never get stuck
                 is_unacked_retry = (not client_has_acked_frame and (now - last_sent_time > 0.45))
-                # Periodic keyframe refresh (every 2.0s) to guarantee frames even on a 100% still PC desktop
-                is_keyframe = (now - last_sent_time > 2.0)
-                is_burst = (initial_burst > 0)
-                should_send = jpeg and (frame_id != last_sent_id or is_unacked_retry or is_keyframe or is_burst)
+                # Periodic keyframe refresh (every 0.65s) to guarantee frames even on small partial desktop updates
+                is_keyframe = (now - last_sent_time > 0.65)
+                should_send = jpeg and (frame_id != last_sent_id or is_unacked_retry or is_keyframe)
 
                 if should_send:
-                    if is_burst:
-                        initial_burst -= 1
-
-                    cur_max_in_flight = 3 if streamer.fps_limit >= 60 else 2
+                    cur_max_in_flight = 2 if streamer.fps_limit >= 60 else 1
 
                     # Credit window flow control: wait if in-flight count reached cur_max_in_flight
                     if in_flight_count >= cur_max_in_flight:
                         # 0.25s deadlock watchdog: reset credit if an ACK was dropped over Wi-Fi
                         if (now - last_ack_time) > 0.25:
                             in_flight_count = 0
+                            last_ack_time = now
                             client_ready_event.set()
                         else:
                             try:
@@ -3664,6 +3969,13 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                             if in_flight_count >= cur_max_in_flight and (time.time() - last_ack_time) <= 0.25:
                                 await asyncio.sleep(0.002)
                                 continue
+
+                    # Grab freshest frame right before dispatch so queued/waited ticks never transmit an older JPEG
+                    fresh_jpeg, fresh_id = streamer.get_latest_frame()
+                    if fresh_jpeg and fresh_id >= frame_id:
+                        jpeg, frame_id = fresh_jpeg, fresh_id
+                    if is_paused or not jpeg:
+                        continue
 
                     # Prevent TCP bufferbloat: check if transport write buffer exceeds 2 full frames or 128KB cushion
                     frame_len = len(jpeg) if jpeg else 65536
@@ -3719,7 +4031,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     client_has_acked_frame = True
                     last_ack_time = time.time()
                     in_flight_count = max(0, in_flight_count - 1)
-                    cur_max = 3 if streamer.fps_limit >= 60 else 2
+                    cur_max = 2 if streamer.fps_limit >= 60 else 1
                     if in_flight_count < cur_max:
                         client_ready_event.set()
                 elif data == "req_frame" or data == "refresh":
@@ -3730,12 +4042,13 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     streamer.resume_consumer(client_key)
                     if wifi_latency_manager:
                         wifi_latency_manager.acquire_streaming_mode(ws_client_id)
-                    f_jpeg, f_id = streamer.get_latest_frame()
+                    f_jpeg = b""
+                    try:
+                        f_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
+                    except Exception:
+                        pass
                     if not f_jpeg:
-                        try:
-                            f_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
-                        except Exception:
-                            pass
+                        f_jpeg, _ = streamer.get_latest_frame()
                     if f_jpeg:
                         await safe_send_bytes(f_jpeg)
                 elif data == "pause":
@@ -3746,16 +4059,19 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     print("[ScreenStreamer] Client switched tab -> Screen stream PAUSED (0% Wi-Fi load)", flush=True)
                 elif data == "resume":
                     is_paused = False
+                    in_flight_count = 0
+                    last_ack_time = time.time()
                     streamer.resume_consumer(client_key)
                     if wifi_latency_manager:
                         wifi_latency_manager.acquire_streaming_mode(ws_client_id)
                     client_ready_event.set()
-                    f_jpeg, f_id = streamer.get_latest_frame()
+                    f_jpeg = b""
+                    try:
+                        f_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
+                    except Exception:
+                        pass
                     if not f_jpeg:
-                        try:
-                            f_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
-                        except Exception:
-                            pass
+                        f_jpeg, _ = streamer.get_latest_frame()
                     if f_jpeg:
                         await safe_send_bytes(f_jpeg)
                     print("[ScreenStreamer] Client focused screen tab -> Screen stream RESUMED", flush=True)
@@ -3828,7 +4144,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
     except Exception:
         pass
     finally:
-        screen_connections.discard(websocket)
+        _unregister_ws(screen_connections, websocket)
         streamer.unregister_async_listener(frame_event)
         streamer.release(client_key)
         if wifi_latency_manager:
@@ -4009,34 +4325,43 @@ def elevate_if_needed():
             pass
 
 
+async def _serve_http_and_https(http_server: Server, ssl_server: Optional[Server] = None):
+    """Run HTTP (:8000) and HTTPS (:8443) concurrently on one shared asyncio event loop."""
+    tasks = [asyncio.create_task(http_server.serve())]
+    if ssl_server is not None:
+        tasks.append(asyncio.create_task(ssl_server.serve()))
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        http_server.should_exit = True
+        if ssl_server is not None:
+            ssl_server.should_exit = True
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+
+
 def run_server():
     # elevate_if_needed()  # Run directly without UAC prompt to match gui.py
     banner()
+    ssl_server = None
     try:
         from server.cert_manager import get_or_create_ssl_cert
         cert_path, key_path = get_or_create_ssl_cert(primary_ip=LOCAL_IP)
         if cert_path and key_path:
-            def _run_ssl():
-                try:
-                    ssl_loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(ssl_loop)
-                    ssl_cfg = Config(
-                        app=app,
-                        host="0.0.0.0",
-                        port=SERVER_SSL_PORT,
-                        ssl_keyfile=key_path,
-                        ssl_certfile=cert_path,
-                        log_level="error",
-                        access_log=False,
-                        loop="asyncio",
-                        ws_ping_interval=10.0,
-                        ws_ping_timeout=10.0,
-                    )
-                    Server(ssl_cfg).run()
-                except Exception as e:
-                    print(f"[SSL Server] Notice: {e}", flush=True)
-
-            threading.Thread(target=_run_ssl, daemon=True).start()
+            ssl_cfg = Config(
+                app=app,
+                host="0.0.0.0",
+                port=SERVER_SSL_PORT,
+                ssl_keyfile=key_path,
+                ssl_certfile=cert_path,
+                log_level="error",
+                access_log=False,
+                loop="asyncio",
+                ws_ping_interval=10.0,
+                ws_ping_timeout=10.0,
+            )
+            ssl_server = Server(ssl_cfg)
             print(f"[SSL Server] HTTPS server active on port {SERVER_SSL_PORT}", flush=True)
     except Exception as e:
         print(f"[SSL Server] SSL init skipped: {e}", flush=True)
@@ -4052,7 +4377,17 @@ def run_server():
         ws_ping_timeout=10.0,
     )
     server = Server(config)
-    server.run()
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        loop.run_until_complete(_serve_http_and_https(server, ssl_server))
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        try:
+            loop.close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

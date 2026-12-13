@@ -76,3 +76,35 @@ def test_api_info_exposes_ssl_metadata(client):
     assert "ssl_url" in data
     assert data["ssl_url"].startswith("https://")
     assert ":8443" in data["ssl_url"]
+
+
+def test_browser_ssl_guide_modal_reassurance_and_routing():
+    """Verify browser SSL modal reassures users, routes to ?tab=media, and handles HTTPS denial."""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    with open(os.path.join(root, "static", "index.html"), "r", encoding="utf-8") as f:
+        html = f.read()
+    with open(os.path.join(root, "static", "app.js"), "r", encoding="utf-8") as f:
+        js = f.read()
+
+    assert 'id="modal-browser-ssl-guide"' in html
+    assert 'id="ssl-modal-reassurance"' in html
+    assert 'id="btn-modal-retry-media"' in html
+    assert "This Connection Is Not Private" in html
+    assert "openBrowserSslModal('camera', 'insecure')" in js
+    assert "openBrowserSslModal('camera', 'denied')" in js
+    assert "params.set('tab', 'media')" in js
+    assert "state.sslPort" in js
+
+
+def test_firewall_rules_include_ssl_port_8443():
+    """Verify Windows firewall startup helper opens both port 8000 and SSL port 8443."""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    with open(os.path.join(root, "server", "main.py"), "r", encoding="utf-8") as f:
+        main_src = f.read()
+    with open(os.path.join(root, "server", "gui.py"), "r", encoding="utf-8") as f:
+        gui_src = f.read()
+
+    assert '("PCDeck Pro SSL Port 8443", "TCP", "8443")' in main_src
+    assert 'f"localport={local_port}"' in main_src
+    assert "PCDeck Pro SSL Port 8443" in gui_src
+    assert "localport=8443" in gui_src

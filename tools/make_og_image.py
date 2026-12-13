@@ -120,7 +120,7 @@ def main() -> None:
     # --- bottom rule + meta strip ------------------------------------------
     ry = H - PAD - 54
     d.line([(PAD, ry), (W - PAD, ry)], fill=GRID, width=2)
-    d.text((PAD, ry + 16), "Fully offline   ·   No account   ·   Free + $3.99 Pro",
+    d.text((PAD, ry + 16), "Fully offline   ·   No account   ·   Free + $4.99 Pro",
            font=f_meta, fill=MUTED)
 
     # --- the one accent: a cobalt cursor, echoing the page's live demo ------

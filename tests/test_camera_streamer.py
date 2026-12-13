@@ -63,3 +63,37 @@ def test_camera_client_buffer_and_cadence_settings():
     assert "camWs.send(blob)" in content
     # Verify front camera mirror only
     assert "camFacingMode === 'user'" in content
+
+
+def test_camera_clamps_invalid_dimensions_and_locale_wifi(monkeypatch):
+    """Verify invalid cfg dimensions clamp safely and non-English Windows netsh/ipconfig parse cleanly."""
+    try:
+        camera_streamer.start_camera(width=0, height=-50, fps=0)
+        assert camera_streamer.target_width == 1280
+        assert camera_streamer.target_height == 120
+        assert camera_streamer.target_fps == 30
+    finally:
+        camera_streamer.stop_camera()
+        camera_streamer.close_device()
+
+    from server import wifi_manager
+    czech_netsh = (
+        "Název                  : Wi-Fi\n"
+        "Popis                  : Intel Wi-Fi 6\n"
+        "Stav                   : připojeno\n"
+        "SSID                   : HomeNet\n"
+        "Signál                 : 88%\n"
+    )
+    monkeypatch.setattr(wifi_manager, "run_netsh_cmd", lambda args, timeout=8: czech_netsh)
+    ifaces = wifi_manager.get_wireless_interfaces()
+    assert len(ifaces) == 1
+    assert ifaces[0]["interface"] == "Wi-Fi"
+
+    german_ipconfig = (
+        "Drahtlos-LAN-Adapter WLAN:\n\n"
+        "   IPv4-Adresse  . . . . . . . . . . : 192.168.1.42\n"
+    )
+    monkeypatch.setattr(wifi_manager, "_run", lambda cmd, timeout=3: (0, german_ipconfig))
+    addrs = wifi_manager.get_interface_addresses()
+    assert "WLAN" in addrs
+    assert "192.168.1.42" in addrs["WLAN"]

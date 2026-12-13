@@ -322,7 +322,9 @@ def get_wireless_interfaces() -> List[Dict[str, Any]]:
     out = run_netsh_cmd(["wlan", "show", "interfaces"], timeout=8)
     interfaces: List[Dict[str, Any]] = []
     for record in _parse_records(out):
-        name = _pick(record, "name")
+        name = _pick(record, "name", "nom", "nombre", "název", "navn", "nazwa", "nome", "naam", "имя")
+        if not name and record:
+            name = next(iter(record.values()), "")
         if not name:
             continue
         interfaces.append({
@@ -368,8 +370,9 @@ def get_interface_addresses() -> Dict[str, List[str]]:
             for line in out.splitlines():
                 line_str = line.strip()
                 if "adapter" in line.lower() and ":" in line:
-                    parts = line.split("adapter", 1)[1].split(":", 1)[0].strip()
-                    current_adapter = parts
+                    split_parts = re.split(r"adapter", line, maxsplit=1, flags=re.IGNORECASE)
+                    if len(split_parts) > 1:
+                        current_adapter = split_parts[1].split(":", 1)[0].strip()
                 elif ("ipv4" in line.lower() or "adresse ipv4" in line.lower() or "direcci" in line.lower()) and ":" in line:
                     ip_match = re.search(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", line)
                     if ip_match and current_adapter:
@@ -1320,7 +1323,7 @@ def set_wlan_autoconfig(enabled: bool, interface: str = "") -> Tuple[bool, str]:
     results = []
     all_ok = True
     for iface in interfaces:
-        cmd = ["wlan", "set", "autoconfig", f"enabled={val}", f'interface="{iface}"']
+        cmd = ["wlan", "set", "autoconfig", f"enabled={val}", f"interface={iface}"]
         out = run_netsh_cmd(cmd, timeout=6)
         ok = "successfully" in out.lower() or "erfolgreich" in out.lower() or "correcto" in out.lower() or "completed" in out.lower()
         if not ok:

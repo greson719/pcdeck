@@ -42,21 +42,23 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
     this.currentRateMult = 1.0;
     this.targetRateMult = 1.0;
 
-    // Target parameters (in milliseconds):
-    this.TARGET_BUFFER_MS = 100;
-    this.DEADBAND_LOW_MS = 75;
-    this.DEADBAND_HIGH_MS = 135;
-    this.PREBUFFER_THRESHOLD_MS = 90;
-    this.REBUFFER_THRESHOLD_MS = 60;
-    this.MAX_CEILING_MS = 240;
+    // Target parameters (in milliseconds) — low-latency echo-free tuning:
+    this.TARGET_BUFFER_MS = 45;
+    this.DEADBAND_LOW_MS = 30;
+    this.DEADBAND_HIGH_MS = 65;
+    this.PREBUFFER_THRESHOLD_MS = 40;
+    this.REBUFFER_THRESHOLD_MS = 28;
+    this.MAX_CEILING_MS = 110;
 
     this.port.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;
 
       if (msg.type === 'cfg') {
-        this.srcRate = msg.sampleRate || 48000;
-        this.channels = msg.channels || 2;
+        const sr = Number(msg.sampleRate);
+        const ch = Number(msg.channels);
+        this.srcRate = (Number.isFinite(sr) && sr >= 8000) ? sr : 48000;
+        this.channels = (ch === 1 || ch === 2) ? ch : 2;
         return;
       }
 
@@ -75,8 +77,11 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
       }
 
       if (msg instanceof ArrayBuffer) {
-        const int16 = new Int16Array(msg);
-        const ch = this.channels;
+        if (msg.byteLength < 2) return;
+        const evenLen = msg.byteLength & ~1;
+        const buf = evenLen === msg.byteLength ? msg : msg.slice(0, evenLen);
+        const int16 = new Int16Array(buf);
+        const ch = this.channels === 1 ? 1 : 2;
         const frames = Math.floor(int16.length / ch);
         if (frames <= 0) return;
 

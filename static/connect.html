@@ -15,27 +15,37 @@
 <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png">
 <link rel="apple-touch-icon" href="/icon-512.png">
 
-<!-- Progressive font loading with system fallbacks -->
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'">
-<noscript>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-</noscript>
+<!-- System fonts render instantly on local Wi-Fi with zero external DNS block -->
 
 <style>
 :root {
+  color-scheme: dark light;
   --bg: #09090b;
   --surface: #121215;
   --surface-hover: #17171c;
   --border: #222226;
   --border-focus: #34343d;
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
+  --primary: #10b981;
+  --primary-hover: #059669;
   --text: #f4f4f5;
   --text-muted: #9ca3af;
-  --text-subtle: #52525b;
+  --text-subtle: #71717a;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f6f8fa;
+    --surface: #ffffff;
+    --surface-hover: #f1f5f9;
+    --border: rgba(15, 23, 42, 0.10);
+    --border-focus: rgba(15, 23, 42, 0.22);
+    --primary: #10b981;
+    --primary-hover: #059669;
+    --text: #111827;
+    --text-muted: #475569;
+    --text-subtle: #64748b;
+  }
 }
 
 * {
@@ -58,7 +68,7 @@ body {
   align-items: center;
   justify-content: center;
   padding: 16px 14px;
-  background-image: radial-gradient(ellipse at 50% 10%, rgba(37, 99, 235, 0.08) 0%, transparent 60%);
+  background-image: radial-gradient(ellipse at 50% 10%, rgba(16, 185, 129, 0.08) 0%, transparent 60%);
   background-repeat: no-repeat;
   -webkit-tap-highlight-color: transparent;
   line-height: 1.45;
@@ -173,15 +183,15 @@ h1 {
 }
 
 .badge-blue {
-  background: rgba(37, 99, 235, 0.15);
-  color: #60a5fa;
-  border: 1px solid rgba(96, 165, 250, 0.25);
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.28);
 }
 
 .badge-green {
-  background: rgba(16, 185, 129, 0.15);
-  color: #34d399;
-  border: 1px solid rgba(52, 211, 153, 0.25);
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.28);
 }
 
 .card-icon {
@@ -196,12 +206,12 @@ h1 {
 
 .card-icon-web {
   background: rgba(16, 185, 129, 0.12);
-  color: #34d399;
+  color: #10b981;
 }
 
 .card-icon-apk {
-  background: rgba(37, 99, 235, 0.12);
-  color: #60a5fa;
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
 }
 
 .card-title-group {
@@ -499,9 +509,9 @@ h1 {
   </div>
 
   <!-- Helpful Local IP Banner for users viewing on PC -->
-  <div id="local-ip-banner" style="display: none; background: rgba(37, 99, 235, 0.12); border: 1px solid rgba(37, 99, 235, 0.35); border-radius: 10px; padding: 12px 14px; font-size: 0.84rem; text-align: center; color: #93c5fd; margin-bottom: 8px;">
+  <div id="local-ip-banner" style="display: none; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 10px; padding: 12px 14px; font-size: 0.84rem; text-align: center; color: var(--text); margin-bottom: 8px;">
     <strong>Opening on your phone?</strong> Connect to the same Wi-Fi and visit:<br>
-    <a id="phone-direct-link" href="#" style="color: #60a5fa; font-weight: 700; word-break: break-all; text-decoration: underline; margin-top: 4px; display: inline-block;"></a>
+    <a id="phone-direct-link" href="#" style="color: #10b981; font-weight: 700; word-break: break-all; text-decoration: underline; margin-top: 4px; display: inline-block;"></a>
   </div>
 
   <!-- Side-by-Side Options (Clean comparison: Web Remote vs Android App) -->
@@ -608,7 +618,10 @@ h1 {
   }
 
   const webHref = (baseRemoteOrigin ? (baseRemoteOrigin + '/?tab=screen') : '/?tab=screen') + tokenQuery;
-  const apkHref = (baseRemoteOrigin ? baseRemoteOrigin : '') + '/PCDeck.apk';
+  let apkHref = (baseRemoteOrigin ? baseRemoteOrigin : '') + '/PCDeck.apk';
+  if (!isVercel && apkHref.startsWith('https://') && window.location.hostname) {
+    apkHref = 'http://' + window.location.hostname + ':8000/PCDeck.apk';
+  }
 
   const btnLaunchWeb = document.getElementById('btn-launch-web');
   const btnDownloadApk = document.getElementById('btn-download-apk');
@@ -619,6 +632,9 @@ h1 {
   if (btnLaunchWeb) {
     btnLaunchWeb.addEventListener('click', function() {
       this.textContent = 'Opening PC Screen...';
+    });
+    window.addEventListener('pageshow', function() {
+      btnLaunchWeb.textContent = 'Launch Web Remote';
     });
   }
 

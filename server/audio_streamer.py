@@ -41,12 +41,16 @@ class AudioStreamer:
         # Active WebSocket subscriber queues
         self._subscribers: Set[Tuple[Optional[asyncio.AbstractEventLoop], asyncio.Queue]] = set()
         self._subscribers_lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._capture_gen = 0
 
         # Native Direct TCP audio stream clients (port 8003)
         self._tcp_clients = set()
         self._tcp_lock = threading.Lock()
+        self._tcp_send_queue: queue.Queue = queue.Queue(maxsize=32)
+        self._tcp_sender_thread = None
         self._tcp_server_thread = None
-        self._tcp_stop = None
+        self._tcp_stop = threading.Event()
 
         # Listeners count
         self.active_listeners = 0
@@ -94,30 +98,43 @@ class AudioStreamer:
 
     def start(self):
         """Starts the audio capture thread if not already active."""
-        if self.is_running and self.capture_thread and self.capture_thread.is_alive():
-            return
-
-        self.is_running = True
-        self.capture_thread = threading.Thread(target=self._run_capture, daemon=True, name="AudioLoopbackCapture")
-        self.capture_thread.start()
+        with self._lifecycle_lock:
+            if self.is_running and self.capture_thread and self.capture_thread.is_alive():
+                return
+            self._capture_gen += 1
+            gen = self._capture_gen
+            self.is_running = True
+            self.capture_thread = threading.Thread(
+                target=self._run_capture, args=(gen,), daemon=True, name="AudioLoopbackCapture"
+            )
+            self.capture_thread.start()
 
     def stop(self):
         """Stops the audio capture."""
-        self.is_running = False
-        if self.stream:
-            try:
-                self.stream.stop_stream()
-                self.stream.close()
-            except Exception:
-                pass
+        thread_to_join = None
+        with self._lifecycle_lock:
+            self._capture_gen += 1
+            self.is_running = False
+            stream = self.stream
             self.stream = None
+            pa = self.pyaudio_instance
+            self.pyaudio_instance = None
+            thread_to_join = self.capture_thread
+            self.capture_thread = None
 
-        if self.pyaudio_instance:
+        if stream:
             try:
-                self.pyaudio_instance.terminate()
+                stream.stop_stream()
+                stream.close()
             except Exception:
                 pass
-            self.pyaudio_instance = None
+        if thread_to_join and thread_to_join is not threading.current_thread() and thread_to_join.is_alive():
+            thread_to_join.join(timeout=1.5)
+        if pa:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
 
     def _audio_callback(self, in_data, frame_count, time_info, status):
         """Real-time WASAPI callback when audio frames are rendered by Windows."""
@@ -126,9 +143,11 @@ class AudioStreamer:
             self._broadcast_chunk(in_data)
         return (in_data, pyaudio.paContinue)
 
-    def _run_capture(self):
+    def _run_capture(self, gen: Optional[int] = None):
         """Internal non-blocking audio capture loop with continuous pacing and self-healing."""
         self._last_audio_time = time.time()
+        local_pa = None
+        local_stream = None
         try:
             # Boost thread priority on Windows to prevent any audio underruns or stutter
             try:
@@ -139,8 +158,13 @@ class AudioStreamer:
             except Exception:
                 pass
 
-            self.pyaudio_instance = pyaudio.PyAudio()
-            dev = self._find_loopback_device(self.pyaudio_instance)
+            local_pa = pyaudio.PyAudio()
+            with self._lifecycle_lock:
+                if gen is not None and gen != self._capture_gen:
+                    return
+                self.pyaudio_instance = local_pa
+
+            dev = self._find_loopback_device(local_pa)
             if not dev:
                 return
 
@@ -148,7 +172,7 @@ class AudioStreamer:
             self.sample_rate = int(dev.get("defaultSampleRate", 48000))
             self.channels = min(2, max(1, int(dev.get("maxInputChannels", 2))))
 
-            self.stream = self.pyaudio_instance.open(
+            local_stream = local_pa.open(
                 format=pyaudio.paInt16,
                 channels=self.channels,
                 rate=self.sample_rate,
@@ -157,11 +181,15 @@ class AudioStreamer:
                 frames_per_buffer=self.chunk_size,
                 stream_callback=self._audio_callback,
             )
-            self.stream.start_stream()
+            with self._lifecycle_lock:
+                if gen is not None and gen != self._capture_gen:
+                    return
+                self.stream = local_stream
+            local_stream.start_stream()
 
             silence_chunk = b"\x00" * (self.chunk_size * self.channels * 2)
 
-            while self.is_running:
+            while self.is_running and (gen is None or gen == self._capture_gen):
                 now = time.time()
                 # If Windows audio renderer is completely idle / silent for > 400ms, send keep-alive silence chunk
                 if now - self._last_audio_time > 0.40:
@@ -172,20 +200,25 @@ class AudioStreamer:
         except Exception:
             pass
         finally:
-            self.is_running = False
-            if self.stream:
+            with self._lifecycle_lock:
+                is_owner = (gen is None or gen == self._capture_gen)
+                if is_owner:
+                    self.is_running = False
+                    if self.stream is local_stream:
+                        self.stream = None
+                    if self.pyaudio_instance is local_pa:
+                        self.pyaudio_instance = None
+            if local_stream:
                 try:
-                    self.stream.stop_stream()
-                    self.stream.close()
+                    local_stream.stop_stream()
+                    local_stream.close()
                 except Exception:
                     pass
-                self.stream = None
-            if self.pyaudio_instance:
+            if local_pa:
                 try:
-                    self.pyaudio_instance.terminate()
+                    local_pa.terminate()
                 except Exception:
                     pass
-                self.pyaudio_instance = None
 
     def _broadcast_chunk(self, chunk: bytes):
         """Dispatches audio chunk to all active subscribers across threads safely without backlog bloat."""
@@ -196,8 +229,8 @@ class AudioStreamer:
                     if loop and loop.is_running():
                         def safe_put(queue=q, data=chunk):
                             try:
-                                # Cap queue to max 32 chunks (~340ms) to absorb event-loop bursts without dropping frames
-                                while queue.qsize() > 32:
+                                # Keep subscriber backlog <= 10 chunks (~106ms) for snappy, echo-free playback
+                                while queue.qsize() > 10:
                                     try:
                                         queue.get_nowait()
                                     except Exception:
@@ -207,7 +240,7 @@ class AudioStreamer:
                                 pass
                         loop.call_soon_threadsafe(safe_put)
                     else:
-                        while q.qsize() > 32:
+                        while q.qsize() > 10:
                             try:
                                 q.get_nowait()
                             except Exception:
@@ -216,26 +249,77 @@ class AudioStreamer:
                 except Exception:
                     pass
 
-        # 2. Native Direct TCP Sockets (Phone Native AudioTrack / AudioRelay grade)
-        if hasattr(self, "_tcp_clients") and self._tcp_clients:
+        # 2. Native Direct TCP Sockets (non-blocking handoff to dedicated sender thread)
+        if self._tcp_clients:
+            self._ensure_tcp_sender()
+            try:
+                self._tcp_send_queue.put_nowait(chunk)
+            except queue.Full:
+                try:
+                    self._tcp_send_queue.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._tcp_send_queue.put_nowait(chunk)
+                except queue.Full:
+                    pass
+
+    def _send_tcp_chunk(self, chunk: bytes):
+        """Synchronously delivers one PCM chunk to connected TCP audio clients off the WASAPI thread."""
+        with self._tcp_lock:
+            clients = list(self._tcp_clients)
+        if not clients:
+            return
+        dead = []
+        for client in clients:
+            try:
+                client.sendall(chunk)
+            except Exception:
+                dead.append(client)
+        if dead:
             with self._tcp_lock:
-                dead = []
-                for client in list(self._tcp_clients):
-                    try:
-                        client.sendall(chunk)
-                    except Exception:
-                        dead.append(client)
                 for d in dead:
                     self._tcp_clients.discard(d)
-                    try: d.close()
-                    except Exception: pass
+            for d in dead:
+                try:
+                    d.close()
+                except Exception:
+                    pass
+
+    def _tcp_sender_loop(self):
+        """Dedicated background TCP audio writer so socket stalls never block WASAPI callbacks."""
+        while not self._tcp_stop.is_set():
+            try:
+                chunk = self._tcp_send_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if chunk is None:
+                break
+            self._send_tcp_chunk(chunk)
+
+    def _ensure_tcp_sender(self):
+        """Starts the TCP audio sender worker if not already alive."""
+        if self._tcp_stop.is_set():
+            return
+        t = self._tcp_sender_thread
+        if t and t.is_alive():
+            return
+        with self._lifecycle_lock:
+            t = self._tcp_sender_thread
+            if t and t.is_alive():
+                return
+            self._tcp_sender_thread = threading.Thread(
+                target=self._tcp_sender_loop, name="AudioStreamer-TCPSender", daemon=True
+            )
+            self._tcp_sender_thread.start()
 
     def start_tcp_server(self, port: int = 8003):
         """Starts high-speed native TCP audio server on port 8003 for native mobile clients."""
         if hasattr(self, "_tcp_server_thread") and self._tcp_server_thread and self._tcp_server_thread.is_alive():
             return
 
-        self._tcp_stop = threading.Event()
+        self._tcp_stop.clear()
+        self._ensure_tcp_sender()
 
         def _tcp_listener():
             server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -251,10 +335,12 @@ class AudioStreamer:
                         try:
                             client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                             client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+                            client.settimeout(0.05)
                         except Exception:
                             pass
                         with self._tcp_lock:
                             self._tcp_clients.add(client)
+                        self._ensure_tcp_sender()
                         self.start()
                         print(f"[AudioStreamer] Native audio client connected from {addr[0]}:{addr[1]}", flush=True)
                     except socket.timeout:
@@ -272,8 +358,28 @@ class AudioStreamer:
 
     def stop_tcp_server(self):
         """Stops the TCP server and closes all connected clients cleanly."""
-        if hasattr(self, "_tcp_stop") and self._tcp_stop:
+        if self._tcp_stop:
             self._tcp_stop.set()
+        try:
+            self._tcp_send_queue.put_nowait(None)
+        except queue.Full:
+            try:
+                self._tcp_send_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._tcp_send_queue.put_nowait(None)
+            except queue.Full:
+                pass
+        sender = self._tcp_sender_thread
+        if sender and sender is not threading.current_thread() and sender.is_alive():
+            sender.join(timeout=1.0)
+        self._tcp_sender_thread = None
+        while not self._tcp_send_queue.empty():
+            try:
+                self._tcp_send_queue.get_nowait()
+            except queue.Empty:
+                break
         with self._tcp_lock:
             for client in list(self._tcp_clients):
                 try: client.close()
@@ -361,17 +467,33 @@ def is_mic_driver_installed() -> bool:
 
     if _HAS_SOUNDDEVICE:
         try:
-            # Re-initialize sounddevice / PortAudio cache to detect newly registered devices
+            sink = globals().get("mic_sink")
+            can_reinit = True
+            acquired = False
+            if sink is not None:
+                lock = getattr(sink, "lock", None)
+                if lock is not None:
+                    acquired = lock.acquire(blocking=False)
+                    if not acquired or sink.is_active or sink.out_stream is not None:
+                        can_reinit = False
+                elif sink.is_active or sink.out_stream is not None:
+                    can_reinit = False
             try:
-                sd._terminate()
-                sd._initialize()
-            except Exception:
-                pass
-            devices = sd.query_devices()
-            for dev in devices:
-                name = dev.get("name", "").lower()
-                if any(k in name for k in ("cable input", "cable output", "vb-audio", "virtual audio cable", "line 1")):
-                    return True
+                if can_reinit:
+                    # Re-initialize sounddevice / PortAudio cache only when no stream is open/opening
+                    try:
+                        sd._terminate()
+                        sd._initialize()
+                    except Exception:
+                        pass
+                devices = sd.query_devices()
+                for dev in devices:
+                    name = dev.get("name", "").lower()
+                    if any(k in name for k in ("cable input", "cable output", "vb-audio", "virtual audio cable", "line 1")):
+                        return True
+            finally:
+                if acquired and sink is not None:
+                    sink.lock.release()
         except Exception:
             pass
 

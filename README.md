@@ -5,7 +5,7 @@ Turn any smartphone (Android or iOS) into a low-latency (3–8ms local Wi-Fi) **
 [![Website](https://img.shields.io/badge/Official_Website-getpcdeck.com-00f0ff?style=flat&logo=vercel)](https://getpcdeck.com/)
 [![GitHub Release](https://img.shields.io/github/v/release/greson719/pcdeck?label=Release&color=10b981)](https://github.com/greson719/pcdeck/releases/latest)
 [![Download](https://img.shields.io/badge/Download_Center-PCDeck-1b44d8?style=flat)](https://getpcdeck.com/download/)
-[![Pricing](https://img.shields.io/badge/Pricing-%243.99_Lifetime_Pro-7c3aed?style=flat)](https://getpcdeck.com/pricing/)
+[![Pricing](https://img.shields.io/badge/Pricing-%244.99_Lifetime_Pro-7c3aed?style=flat)](https://getpcdeck.com/pricing/)
 [![iPhone Webcam](https://img.shields.io/badge/Guide-iPhone_as_PC_Webcam-0ea5e9?style=flat)](https://getpcdeck.com/use-iphone-as-webcam-windows/)
 [![Linux & Steam Deck](https://img.shields.io/badge/Guide-Linux_%26_Steam_Deck-f97316?style=flat)](https://getpcdeck.com/control-linux-pc-from-phone/)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft_Store-PCDeck-0078D4?style=flat&logo=windows)](https://apps.microsoft.com/detail/9P4BK16LBGLS?cid=github_readme)
@@ -57,7 +57,7 @@ You have two ways to connect:
 - **Linux & Steam Deck Remote**: Full Wayland and X11 terminal input and screen control ([Read Guide](https://getpcdeck.com/control-linux-pc-from-phone/)).
 - **Stream PC Audio to Phone**: Lossless 48 kHz stereo audio receiver for private listening ([Read Guide](https://getpcdeck.com/stream-pc-audio-to-phone/)).
 - **Compare Alternatives**: [Monect Alternative](https://getpcdeck.com/monect-alternative/) | [Unified Remote Alternative](https://getpcdeck.com/unified-remote-alternative/) | [Remote Mouse Alternative](https://getpcdeck.com/remote-mouse-alternative/).
-- **Pricing & Pro**: 100% Free Core, optional $3.99 Lifetime Pro unlock for 120 FPS streaming and custom HUD ([View Pricing](https://getpcdeck.com/pricing/)).
+- **Pricing & Pro**: 100% Free Core, optional $4.99 Lifetime Pro unlock for 120 FPS streaming and custom HUD ([View Pricing](https://getpcdeck.com/pricing/)).
 
 ---
 

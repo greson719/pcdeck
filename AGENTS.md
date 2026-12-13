@@ -46,11 +46,10 @@ A code/release task is NOT complete until all 4 commands return Exit Code 0:
 
 ## 8. Cross-Account Persistent Handoff & Channel Launch Rules (`WEBSITE_CONTEXT.md` Sec 23)
 - **Full Session State:** Read `WEBSITE_CONTEXT.md` Sections 22–23 and `marketing/youtube_channel/upload_schedule.md` at session start if resuming marketing, Store, GSC, or release tasks across any Antigravity account.
-- **Dec 1, 2026 Live Launches:**
-  - YouTube Short Ep 02 (`KLg0P5Q4cNU`, `https://youtube.com/shorts/KLg0P5Q4cNU`): **Public**, `https://getpcdeck.com/` comment **Pinned by `@getpcdeck`**.
-  - Instagram Reel 02 (`https://www.instagram.com/getpcdeck/reel/DgaQItesCNa/`): **Published** (`@getpcdeck`; text Bio updated `Free: https://getpcdeck.com/`, mobile clickable link still pending Android Edit Profile).
-  - Reddit `r/SideProject` (`https://www.reddit.com/r/SideProject/comments/1ya5g2x/i_built_pcdeck_control_windows_linux_from_any/`): **Published** (`u/Old_Boysenberry_4008`); queue `r/software`, `r/windows` (Sunday showcase), `r/SteamDeck` next.
-  - Ready unscheduled next asset: `marketing/youtube_channel/videos/pcdeck_live_demo_16x9.mp4` + `pcdeck_live_demo_thumb_1280x720.png` (for **Wed Dec 2, 2026 — 8:00 PM IST**).
+- **Dec 1–12, 2026 Channel Status & Reddit Anti-Shadowban Rule:**
+  - YouTube Short Ep 02 (`KLg0P5Q4cNU`), Ep 03 (`Mui3W5e9m1c`), Ep 04 (`6uZNemCl86k`, custom cover + pinned `getpcdeck.com` comment): **Public**.
+  - Instagram Reels 02–04 (`@getpcdeck`) + Facebook Page Reel 04 (`PCDeck`): **Published** (`PCDeck` FB Page and `@getpcdeck` IG remain unlinked in Meta Business Suite).
+  - **Reddit (`u/Old_Boysenberry_4008`) — Shadowbanned (`Dec 12`):** All 7 posts (`r/SideProject`, `r/IMadeThis`, `r/software`, `r/IndieDev`, `r/scienceisdope`) show `"Sorry, this post was removed by Reddit's filters."` and `https://www.reddit.com/appeal` shows active `Appeal Suspension`. **Mandatory before/after every Reddit post:** (1) Check `https://www.reddit.com/appeal` BEFORE posting; (2) NEVER put `?utm_source=` tracking URLs or multiple external links inside promo post bodies across consecutive subs; (3) After posting, do NOT trust the initial logged-in permalink — check `/user/<name>/submitted/` and `/appeal` 5–10 minutes later. Never create a new account while an appeal is pending.
 - **Video & Platform CTA Invariants:** Use sample-accurate VFR-to-CFR seeking (`t_mob = t_pc + 17.33s` for `recordings/`), light-mode hardware frames, zero phone zoom, snappy `0.22s` PC punch-ins only, clean `PCDeck` Kokoro TTS (no `"Windows P C"` pause), and keep YouTube (`"check the pinned comment"`) vs. Instagram (`"tap the link in bio"`) CTAs strictly separate.
 - **Short & Reel Viral Conversion Recipe (`WEBSITE_CONTEXT.md` Sec 23C + `marketing/instagram/instagram_strategy.md` Sec 5):**
   - Open `0–2s` with real handheld phone-on-PC camera footage (never synthetic cards alone in first 3s) and everyday hooks (couch media / 2nd screen, not rare `"Dead mouse?"`).

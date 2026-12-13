@@ -330,6 +330,9 @@ class CameraStreamer:
 
     def start_standby(self, width: int = 1280, height: int = 720, fps: int = 30):
         """Initializes virtual camera and starts standby pump loop."""
+        width = max(160, min(3840, int(width or 1280)))
+        height = max(120, min(2160, int(height or 720)))
+        fps = max(1, min(120, int(fps or 30)))
         with self.lock:
             self.target_width = width
             self.target_height = height
@@ -350,6 +353,9 @@ class CameraStreamer:
 
     def start_camera(self, width: int = 1280, height: int = 720, fps: int = 30) -> bool:
         """Starts the virtual camera device and live streaming mode."""
+        width = max(160, min(3840, int(width or 1280)))
+        height = max(120, min(2160, int(height or 720)))
+        fps = max(1, min(120, int(fps or 30)))
         with self.lock:
             self.target_width = width
             self.target_height = height
@@ -478,6 +484,8 @@ class CameraStreamer:
                 frame_arr = np.array(img, dtype=np.uint8)
 
             h, w = frame_arr.shape[:2]
+            if w <= 0 or h <= 0 or w > 4096 or h > 4096 or self.target_width <= 0 or self.target_height <= 0:
+                return
 
             # 3. Aspect-Ratio Preserving Fit (Pillarbox/Letterbox - NO EXTREME ZOOM, NO STRETCHING)
             target_aspect = self.target_width / self.target_height
