@@ -823,10 +823,18 @@ class TrackClientAndSetTokenMiddleware:
             return
 
         should_check_cookie = path_lower in ("/", "/connect", "/connect/") and is_origin_allowed(request.headers, client_ip)
-        should_no_cache = path_lower in ("/", "/connect", "/connect/", "/app.js", "/style.css")
+        is_html_entry = path_lower in ("/", "/connect", "/connect/")
+        is_versioned_static = (
+            path_lower in ("/app.js", "/style.css", "/jsqr.js", "/audio-worklet-processor.js", "/audio-player-processor.js", "/mic-processor.js")
+            and bool(request.query_params.get("v"))
+        )
+        is_unversioned_static = (
+            path_lower in ("/app.js", "/style.css", "/jsqr.js")
+            and not bool(request.query_params.get("v"))
+        )
         should_cache_img = path_lower.endswith((".webp", ".png", ".ico"))
 
-        if not should_check_cookie and not should_no_cache and not should_cache_img:
+        if not should_check_cookie and not is_html_entry and not is_versioned_static and not is_unversioned_static and not should_cache_img:
             await self.app(scope, receive, send)
             return
 
@@ -847,11 +855,12 @@ class TrackClientAndSetTokenMiddleware:
                                 raw_headers.append((b"set-cookie", cookie_val.encode("latin1")))
                         except Exception:
                             pass
-                    if should_no_cache:
+                    if is_versioned_static and resp_status < 400:
+                        raw_headers = [(k, v) for k, v in raw_headers if k.lower() not in (b"cache-control", b"pragma")]
+                        raw_headers.append((b"cache-control", b"public, max-age=31536000, immutable"))
+                    elif is_html_entry or is_unversioned_static:
                         if b"cache-control" not in header_names:
-                            raw_headers.append((b"cache-control", b"no-cache, no-store, must-revalidate"))
-                        if b"pragma" not in header_names:
-                            raw_headers.append((b"pragma", b"no-cache"))
+                            raw_headers.append((b"cache-control", b"no-cache, must-revalidate"))
                     elif should_cache_img and resp_status < 400:
                         if b"cache-control" not in header_names:
                             raw_headers.append((b"cache-control", b"public, max-age=604800"))
@@ -1887,6 +1896,24 @@ async def verify_file_on_pc(
         return JSONResponse(status_code=400, content={"status": "error", "error": str(e)})
 
 
+async def _stream_file_slice(target_path: str, start: int, length: int, chunk_size: int = 65536):
+    """Stream an exact byte slice in 64KB chunks, yielding so single-loop WS controls never starve."""
+    remaining = max(0, int(length))
+    if remaining == 0:
+        return
+    with open(target_path, "rb") as fh:
+        fh.seek(start)
+        while remaining > 0:
+            to_read = chunk_size if remaining > chunk_size else remaining
+            buf = await asyncio.to_thread(fh.read, to_read)
+            if not buf:
+                break
+            remaining -= len(buf)
+            yield buf
+            if remaining > 0:
+                await asyncio.sleep(0)
+
+
 @app.api_route("/api/fs/download", methods=["GET", "POST", "OPTIONS", "HEAD"])
 @app.api_route("/api/fs/download/", methods=["GET", "POST", "OPTIONS", "HEAD"])
 async def download_any_file(
@@ -1905,7 +1932,8 @@ async def download_any_file(
 
     try:
         clean_filename = os.path.basename(target_path)
-        file_size = os.path.getsize(target_path)
+        st = os.stat(target_path)
+        file_size = st.st_size
         ascii_fallback = clean_filename.encode("ascii", "ignore").decode("ascii").replace('"', "'") or "download.bin"
         quoted_utf8 = urllib.parse.quote(clean_filename, safe="")
         disp_val = f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quoted_utf8}'
@@ -1913,7 +1941,9 @@ async def download_any_file(
             **cors_headers,
             "Accept-Ranges": "bytes",
             "Content-Disposition": disp_val,
-            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "ETag": f'W/"{st.st_mtime_ns}-{file_size}"',
+            "Last-Modified": email.utils.formatdate(st.st_mtime, usegmt=True),
+            "Cache-Control": "no-cache, must-revalidate",
             "X-Content-Type-Options": "nosniff",
         }
 
@@ -1933,22 +1963,8 @@ async def download_any_file(
                     headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
                 )
             content_length = (end - start) + 1
-
-            async def _range_iter():
-                remaining = content_length
-                chunk_size = 262144
-                with open(target_path, "rb") as fh:
-                    fh.seek(start)
-                    while remaining > 0:
-                        to_read = chunk_size if remaining > chunk_size else remaining
-                        buf = await asyncio.to_thread(fh.read, to_read)
-                        if not buf:
-                            break
-                        remaining -= len(buf)
-                        yield buf
-
             return StreamingResponse(
-                _range_iter(),
+                _stream_file_slice(target_path, start, content_length, chunk_size=65536),
                 status_code=206,
                 media_type="application/octet-stream",
                 headers={
@@ -1958,17 +1974,11 @@ async def download_any_file(
                 },
             )
 
-        return FileResponse(
-            path=target_path,
-            filename=clean_filename,
+        return StreamingResponse(
+            _stream_file_slice(target_path, 0, file_size, chunk_size=65536),
+            status_code=200,
             media_type="application/octet-stream",
-            content_disposition_type="attachment",
-            headers={
-                **cors_headers,
-                "Accept-Ranges": "bytes",
-                "Cache-Control": "no-cache, no-store, must-revalidate",
-                "X-Content-Type-Options": "nosniff",
-            },
+            headers={**base_headers, "Content-Length": str(file_size)},
         )
     except Exception as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
@@ -2023,16 +2033,44 @@ async def stream_media_file(
 
     try:
         clean_filename = os.path.basename(target_path)
+        st = os.stat(target_path)
+        file_size = st.st_size
+        media_headers = {
+            **cors_headers,
+            "Accept-Ranges": "bytes",
+            "ETag": f'W/"{st.st_mtime_ns}-{file_size}"',
+            "Last-Modified": email.utils.formatdate(st.st_mtime, usegmt=True),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+        range_header = request.headers.get("range") or request.headers.get("Range")
+        if range_header and file_size > 0:
+            start, end, satisfiable = _parse_range(range_header, file_size)
+            if not satisfiable:
+                return Response(status_code=416, headers={**media_headers, "Content-Range": f"bytes */{file_size}"})
+            # Cap open-ended video Range probes (bytes=start-) to 2MB windows to prevent USB Wi-Fi dongle TX bufferbloat
+            open_ended = bool(re.match(r"bytes=\d+-\s*$", range_header.strip(), re.I))
+            max_slice = 2 * 1024 * 1024
+            if open_ended and (end - start + 1) > max_slice:
+                end = min(file_size - 1, start + max_slice - 1)
+            content_length = (end - start) + 1
+            return StreamingResponse(
+                _stream_file_slice(target_path, start, content_length, chunk_size=65536),
+                status_code=206,
+                media_type=media_type,
+                headers={
+                    **media_headers,
+                    "Content-Range": f"bytes {start}-{end}/{file_size}",
+                    "Content-Length": str(content_length),
+                },
+            )
+
         return FastFileResponse(
             path=target_path,
             filename=clean_filename,
             media_type=media_type,
             content_disposition_type="inline",
-            headers={
-                **cors_headers,
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
-            },
+            headers=media_headers,
         )
     except Exception as e:
         return JSONResponse(status_code=400, content={"error": str(e)})

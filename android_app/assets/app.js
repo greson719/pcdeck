@@ -2266,20 +2266,31 @@
       try { window.AndroidApp.discoverServer(); } catch (e) {}
     }
 
-    // Stable Connect Timeout (5000ms):
-    // Prevents false disconnects on mobile Wi-Fi while giving ample time for WebSocket handshake
+    // Stable Connect Timeout (7000ms) + 4s slow-Wi-Fi warning so users don't assume it's frozen
+    let wsSlowWarningTimer = setTimeout(() => {
+      if (!state.connected && mainWs === ws && ws.readyState === WebSocket.CONNECTING) {
+        updateStatus('connecting', 'Slow Wi-Fi — still connecting...');
+      }
+    }, 4000);
+
     wsConnectTimeoutTimer = setTimeout(() => {
+      clearTimeout(wsSlowWarningTimer);
       if (mainWs && mainWs.readyState === WebSocket.CONNECTING) {
         try { mainWs.close(); } catch (e) {}
-        triggerDiscoveryAndSweep();
+        if (!isNativeApp && isHttp) {
+          connect(true);
+        } else {
+          triggerDiscoveryAndSweep();
+        }
       }
-    }, 5000);
+    }, 7000);
 
     try {
       const ws = new WebSocket(state.wsUrl);
       ws.binaryType = 'arraybuffer';
       mainWs = ws;
       mainWs.onopen = (e) => {
+        clearTimeout(wsSlowWarningTimer);
         clearWsConnectTimeout();
         if (ws !== mainWs) return;
         onMainWsOpen(e);
@@ -2289,11 +2300,13 @@
         onMainWsMessage(e);
       };
       mainWs.onclose = (e) => {
+        clearTimeout(wsSlowWarningTimer);
         clearWsConnectTimeout();
         if (ws !== mainWs) return;
         onMainWsClose(e);
       };
       mainWs.onerror = (e) => {
+        clearTimeout(wsSlowWarningTimer);
         clearWsConnectTimeout();
         if (ws !== mainWs) return;
         onMainWsError(e);
@@ -2970,13 +2983,21 @@
   }
 
   let ultraLowLatencyBeaconTimer = null;
+  let _activeTransferOrMedia = 0;
+
+  function setTransferTrafficPriority(active) {
+    _activeTransferOrMedia = Math.max(0, _activeTransferOrMedia + (active ? 1 : -1));
+    if (ultraLowLatencyBeaconTimer) startUltraLowLatencyBeacon();
+  }
+
   function startUltraLowLatencyBeacon() {
     if (ultraLowLatencyBeaconTimer) clearInterval(ultraLowLatencyBeaconTimer);
+    const paceMs = _activeTransferOrMedia > 0 ? 2500 : 500;
     ultraLowLatencyBeaconTimer = setInterval(() => {
       if (state.connected && mainWs && mainWs.readyState === WebSocket.OPEN) {
         sendBinaryPing();
       }
-    }, 500); // 500ms probe pace for real-time closed-loop network adaptation
+    }, paceMs); // 500ms interactive pace; throttles to 2500ms during downloads/video to protect Wi-Fi dongle airtime
   }
 
   function stopUltraLowLatencyBeacon() {
@@ -6411,6 +6432,8 @@
     if (screenWs && screenWs.readyState === WebSocket.OPEN) {
       try { screenWs.send('pause'); } catch (e) {}
     }
+    setTransferTrafficPriority(true);
+    setTimeout(() => setTransferTrafficPriority(false), 12000);
 
     // If running in Android App, use Native MediaStore Downloader directly into Downloads/PCDeck/
     if (window.AndroidApp && typeof window.AndroidApp.saveFileToDownloads === 'function') {
@@ -6907,8 +6930,14 @@
     }, (typeof streamUrl === 'string' && streamUrl.startsWith('https://')) ? 3500 : 6000);
   }
 
+  let _mediaPriorityActive = false;
+
   function openMediaPlayer(filePath, fileName, fileExt) {
     if (!filePath) return;
+    if (!_mediaPriorityActive) {
+      _mediaPriorityActive = true;
+      setTransferTrafficPriority(true);
+    }
     vibrate(20);
     const modal = document.getElementById('media-player-modal');
     const titleEl = document.getElementById('media-player-title');
@@ -7043,6 +7072,10 @@
 
   function closeMediaPlayer() {
     clearMediaBufferStallTimer();
+    if (_mediaPriorityActive) {
+      _mediaPriorityActive = false;
+      setTransferTrafficPriority(false);
+    }
     const modal = document.getElementById('media-player-modal');
     const videoEl = document.getElementById('media-stream-video');
     const container = document.getElementById('media-video-container');
@@ -8262,8 +8295,23 @@
 
   let qrScannerOpen = false;
 
+  function ensureJsQrLoaded() {
+    if (window.jsQR || nativeBarcodeDetector) return Promise.resolve();
+    if (window._pcdeckJsQrPromise) return window._pcdeckJsQrPromise;
+    window._pcdeckJsQrPromise = new Promise((resolve) => {
+      const s = document.createElement('script');
+      s.src = 'jsqr.js?v=2.8.1';
+      s.async = true;
+      s.onload = resolve;
+      s.onerror = resolve;
+      document.head.appendChild(s);
+    });
+    return window._pcdeckJsQrPromise;
+  }
+
   function startQrScanner() {
     if (!el.qrScannerModal || !el.qrVideo) return;
+    ensureJsQrLoaded();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       if (typeof window.openBrowserSslModal === 'function') {
         window.openBrowserSslModal('camera', 'insecure');

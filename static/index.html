@@ -12,10 +12,13 @@
   <meta name="theme-color" content="#09090b">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="PCDeck_Master_Logo.png">
+  <link rel="preload" href="style.css?v=2.8.1" as="style">
+  <link rel="preload" href="app.js?v=2.8.1" as="script">
   <link rel="stylesheet" href="style.css?v=2.8.1">
   <script>
     window.switchTabNav = window.switchTabNav || function (_el, targetId) { window._queuedTabNav = targetId; };
   </script>
+  <script src="app.js?v=2.8.1" defer></script>
 </head>
 <body class="on-screen-tab">
   <!-- ==========================================================================
@@ -3596,7 +3599,5 @@
     </div>
   </div>
 
-  <script src="jsqr.js" defer></script>
-  <script src="app.js?v=2.8.1" defer></script>
 </body>
 </html>

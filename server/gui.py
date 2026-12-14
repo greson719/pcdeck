@@ -4891,14 +4891,20 @@ class PCDeckProGUI:
                 ip = get_local_ip()
                 self._cached_ip = ip
 
-                # 2. Wi-Fi status & hardware link cache refresh (netsh/ipconfig run strictly off UI thread!)
+                # 2. Wi-Fi status & hardware link cache refresh (skip periodic netsh OID queries while clients are active so USB dongles don't stutter)
                 ip_changed = (ip != getattr(self, "_last_bg_ip", ""))
-                if ip_changed or (tick % 5 == 0):
+                active_clients = 0
+                try:
+                    from server.main import get_unique_client_count
+                    active_clients = get_unique_client_count()
+                except Exception:
+                    pass
+                if ip_changed or (active_clients == 0 and (tick % 20 == 0 or tick % 30 == 0)):
                     self._last_bg_ip = ip
                     try:
-                        if wifi_latency_manager:
+                        if wifi_latency_manager and (ip_changed or tick % 20 == 0):
                             wifi_latency_manager.get_hardware_info(cached_only=False)
-                        if ip_changed or (tick % 15 == 0):
+                        if ip_changed or (tick % 30 == 0):
                             self._cached_wifi_status = get_current_wifi_status(force=ip_changed)
                     except Exception:
                         pass
