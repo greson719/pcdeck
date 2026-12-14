@@ -605,20 +605,27 @@ To avoid erroneous optimization assumptions, all web decisions must align with v
   - **Mandatory Edit Fix from Ep 02 Retention Curve:** Eliminate the `0:13–0:14` `-21.3 pp` outro cliff — keep live cursor/screen motion running through the final frame with a compact overlay (`"Search: PCDeck"` / `"Link in pinned comment"`), zero static white end-cards.
 - **Reddit Timing Check (`Dec 2 -> Dec 3/4`):** `r/SideProject` launched `Dec 1`; wait `48h` (`Thu Dec 3` or `Fri Dec 4`, `8:00–10:30 PM IST`) for `r/software` and `Sun Dec 6` for `r/windows`. Prefer sharp `1280x720` `pcdeck_reddit_demo_16x9.mp4` (`v.redd.it`) over `800x450` `pcdeck_reddit_demo.gif` unless a subreddit disables video uploads.
 
+---
 
+## 24. Dec 14, 2026 — `v2.8.1` Release, Wi-Fi Transfer Fix, MS Store Submission 14 (`v2.8.2.0`), & Backlink/Directory Audit
 
+### A. Root-Cause Fixes Shipped (`21a1849` on `main` + GitHub Release `v2.8.1`)
+- **Web Remote `connect()` ReferenceError Fixed (`static/app.js`):** Moved `let ws = null;` declaration above `wsSlowWarningTimer` (`app.js:2269-2295`), eliminated an `Uncaught ReferenceError: ws is not defined` after `4s` on slow Wi-Fi handshakes, and stripped temporary `_pcdeckDbg` hooks cleanly across `static/app.js` and `android_app/assets/app.js`.
+- **PC-to-Phone Download Mid-Transfer Stalls Resolved (`server/main.py`, `static/app.js`):**
+  - Observed live captures over `Realtek RTL8188FTV` (2.4 GHz USB 2.0 802.11n adapter via mobile hotspot to `10.72.92.233`): with `Accept-Ranges: bytes`, mobile Chrome/Brave opened 3 concurrent `Range` TCP streams, stalling Stream #1 at `196–262 KB` (`9.6s–19.2s` `send_wait` until aborted).
+  - Enforced `Accept-Ranges: none` when `?single=1` is passed or for non-WebView Android/iOS Safari browser `GET` requests without `Range` (`disable_parallel_split`), kept `Accept-Ranges: bytes` + `206` intact for `PCDeck.apk` WebView / explicit `Range` clients, added a `25s` inactivity guard on HTTPS `fetch()` Blob downloads, and introduced loop-scoped per-IP adaptive TX pacing (`_IP_TX_PACERS`, `_IpTxPacer` with `16 KB` constrained chunks and backpressure backoff) inside `_stream_file_slice`.
+  - Verified live `Bank Statement_Clean.pdf` (`39,148,737` bytes) completed `100%` (`status=200`, `0` drops/errors).
+- **Webcam Note During Local Debug Runs:** Global `python.exe` lacks `pyvirtualcam`; running source servers or test harnesses for `Unity Video Capture` (`1280x720 @ 30fps`) must use `.venv\Scripts\python.exe` (or frozen `PCDeck.exe`).
+- **Verification & Artifacts (`v2.8.1`):** `audit_repo.py` (`0` errors), `verify_website.py` (`103` HTML files passed), `pytest tests/` (`117 passed`), `PCDeck.exe` (`36.8 MB`) + `PCDeck.apk` uploaded to GitHub Release `v2.8.1`, and CI green (`49337809018`, `49337808959`, `49337808892`).
 
+### B. Microsoft Store Submission 14 (`9P4BK16LBGLS` -> `v2.8.2.0`)
+- **Submission 13 (`1152921505702697327`, `v2.8.1.0`):** Published to Microsoft Store (`In Microsoft Store`).
+- **Submission 14 (`1152921505702708434`, `v2.8.2.0`):** Microsoft Store enforces a unique manifest version with `0` in the 4th revision segment (`2.8.1.1` rejected; rebuilt `dist/PCDeck_Store_Upload.msix` with `build_msix.py --version 2.8.2.0`, SHA-256 `32E017A968FC122EC809526FF4A39D7AF3B517787157C08C5E655EF8E98D317C`, while keeping `version.json` at `2.8.1`).
+- **Localization & Status:** Replaced the `2.8.1.0` package, verified `en-US`, `fr-FR` (`4,99 $ en paiement unique`, sanitized French release notes, `Desktop (9)` screenshots), and `de-DE` listings all `Complete`, submitted, and verified in `Update in certification` (passed `Submission` & `Pre-processing`, active in `Certification`).
 
-
-
-
-
-
-
-
-
-
-
-
-
+### C. Gmail Directory & Backlink Rejection Audit (`Dec 14, 2026`, `gresonparichha719@gmail.com`)
+- **Approved / Live:** `AlternativeTo` (`Nov 29`), `SaaSHub` (`Oct 25`).
+- **Scheduled / Pending:** `Uneed` (scheduled `Nov 29`), `MajorGeeks` (editorial queue reply `Nov 30`), `winget-pkgs` PR `#479089` (pending CLA + moderator approval).
+- **Softonic (`REJECTED` `Dec 4`, `v2.8.0`):** Two reasons — (1) uploaded `PCDeck.exe` is not Authenticode-signed; (2) description contained pricing numbers (not allowed; keep license set to `Freemium` without price text). Fix before resubmitting at Publishing Center: strip price text from description and either sign `PCDeck.exe` (SignPath Foundation free OSS signing or Azure Trusted Signing) or use an external Microsoft Store URL option if permitted.
+- **Uptodown (`REJECTED` `Dec 9`):** Rejected due to VirusTotal AV false positives (`potentially dangerous` on unsigned PyInstaller `--onefile` binary). Fix before resubmitting new version at `www.uptodown.dev`: scan exact binary on VirusTotal, Authenticode-sign `PCDeck.exe`, appeal flagging AV vendors, and upload a bumped version.
 
