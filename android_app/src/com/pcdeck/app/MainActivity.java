@@ -2106,8 +2106,8 @@ public class MainActivity extends Activity {
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(30000); // 30s timeout preventing indefinite hangs
 
-                        // Use exact Content-Length when known so server streams immediately with zero chunked-tail stalls
-                        long remainingUploadBytes = (finalTotalBytes > resumeOffset) ? (finalTotalBytes - resumeOffset) : -1;
+                        // Use exact Content-Length only for verified filesystem File objects; content:// URIs use chunked streaming to prevent size-mismatch hangs
+                        long remainingUploadBytes = (resolvedResumeFile != null && finalTotalBytes > resumeOffset) ? (finalTotalBytes - resumeOffset) : -1;
                         if (remainingUploadBytes > 0) {
                             conn.setFixedLengthStreamingMode(remainingUploadBytes);
                         } else {
@@ -2157,7 +2157,8 @@ public class MainActivity extends Activity {
 
                             if (now - lastWebUpdate > 250 || isFinished) {
                                 lastWebUpdate = now;
-                                final int percent = finalTotalBytes > 0 ? (int) ((totalRead * 100) / finalTotalBytes) : 0;
+                                // Cap streaming bar at 99% until server confirms HTTP 200 & file written on PC
+                                final int percent = finalTotalBytes > 0 ? Math.min(99, (int) ((totalRead * 100) / finalTotalBytes)) : 0;
                                 final long loaded = totalRead;
                                 runOnUiThread(new Runnable() {
                                     @Override

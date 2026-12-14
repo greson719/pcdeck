@@ -104,6 +104,8 @@ def test_origin_blocks_suffix_spoof_and_unknown_schemes():
     assert is_origin_allowed({"origin": "file://", "user-agent": "Windows NT 10.0"}, "192.168.1.50") is False
     assert is_origin_allowed({"origin": "file://", "user-agent": "Linux; Android 14"}, "192.168.1.50") is True
     assert is_origin_allowed({"origin": "null", "sec-fetch-site": "cross-site", "user-agent": "Linux; Android 14"}, "192.168.1.50") is False
+    assert is_origin_allowed({"origin": "null", "sec-fetch-site": "cross-site", "user-agent": "Mozilla/5.0 (Linux; Android 14; Pixel 7; wv) AppleWebKit/537.36"}, "192.168.1.50") is True
+    assert is_origin_allowed({"origin": "null", "sec-fetch-site": "cross-site", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; wv)"}, "192.168.1.50") is False
 
 
 def test_fs_endpoints_block_get_csrf_wildcard_cors_and_unauth_remote(client, tmp_path):

@@ -228,3 +228,6 @@ def test_audio_instant_start_and_transfer_fixes():
     assert 'clean_origin in ("null", "file://")' in srv
     assert "await asyncio.to_thread(streamer.grab_single_frame" in srv
     assert "Starting Audio..." in js
+    assert "SAVED ON PC" in js
+    assert "UPLOAD FAILED" in js
+    assert "resolvedResumeFile != null" in java

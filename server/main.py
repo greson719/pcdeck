@@ -872,20 +872,30 @@ def is_origin_allowed(headers: Any, client_ip: str = "") -> bool:
     origin = headers.get("origin")
     sec_fetch_site = (headers.get("sec-fetch-site") or "").strip().lower()
     user_agent = headers.get("user-agent", "")
+    ua_lower = user_agent.lower()
     is_desktop = any(x in user_agent for x in ("Windows NT", "Macintosh", "X11"))
+    clean_origin = origin.strip().lower() if origin else ""
+
+    # Authentic Android WebView (PCDeck.apk loading file:///android_asset/) may emit Sec-Fetch-Site: cross-site
+    is_android_webview = (
+        clean_origin in ("null", "file://")
+        and not is_desktop
+        and "android" in ua_lower
+        and "; wv)" in ua_lower
+        and client_ip not in ("127.0.0.1", "::1", "localhost")
+    )
 
     # Block cross-site browser requests (Chrome/Edge Sec-Fetch-Site: cross-site)
-    if sec_fetch_site == "cross-site":
+    if sec_fetch_site == "cross-site" and not is_android_webview:
         return False
 
     if origin:
-        clean_origin = origin.strip().lower()
         # Sandboxed desktop iframes send Origin: null; Android WebView sends Origin: null or Origin: file://
         if clean_origin in ("null", "file://"):
             if is_desktop or (client_ip in ("127.0.0.1", "::1", "localhost")):
                 return False
             # Allow Android WebView (User-Agent contains Android)
-            return "android" in user_agent.lower()
+            return "android" in ua_lower
         if clean_origin.startswith(("http://", "https://")):
             try:
                 parsed = urllib.parse.urlparse(clean_origin)

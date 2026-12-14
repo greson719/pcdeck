@@ -5740,8 +5740,9 @@
             isDownload: false
           });
 
+          const httpPort = (state.serverPort && String(state.serverPort) !== String(state.sslPort || '8443')) ? state.serverPort : '8000';
           showToast(`Sending "${file.name}" to PC...`, 'info');
-          window.AndroidApp.uploadPhoneFileToPc(file.path, state.currentFsPath || '', `http://${state.serverHost}:${state.serverPort}`);
+          window.AndroidApp.uploadPhoneFileToPc(file.path, state.currentFsPath || '', `http://${state.serverHost}:${httpPort}`);
         } else if (el.filePicker) {
           el.filePicker.accept = '*/*';
           el.filePicker.click();
@@ -6008,6 +6009,20 @@
         speed: 'Saved to PC',
         isDownload: false
       });
+    } else if (!activeBatchTransfer || !activeBatchTransfer.active || activeBatchTransfer.total <= 1) {
+      showToast(`Saved "${filename}" to PC!`, 'success');
+      showTransferProgress({
+        badge: 'SAVED ON PC',
+        badgeClass: 'badge-download',
+        filename: filename,
+        percent: 100,
+        status: `Saved "${filename}" on PC`,
+        speed: verified ? 'Verified' : 'Saved to PC',
+        showOpenPc: true,
+        onOpenPc: () => openLocationOnPc(state.currentFsPath),
+        isDownload: false
+      });
+      hideTransferProgress(8000);
     }
 
     if (state.currentFsPath !== undefined) {
@@ -7799,6 +7814,7 @@
 
     const files = Array.from(fileList);
     let currentIndex = 0;
+    let successCount = 0;
     let errorOccurred = false;
 
     function uploadNext() {
@@ -7810,17 +7826,31 @@
       }
       if (currentIndex >= files.length) {
         vibrate(30);
+        if (successCount === 0) {
+          showToast('Upload failed — file was not saved on PC', 'error');
+          showTransferProgress({
+            badge: 'UPLOAD FAILED',
+            badgeClass: 'badge-upload',
+            filename: `${files.length} file(s)`,
+            percent: 0,
+            status: 'Upload failed — check connection & try again',
+            speed: 'Failed',
+            isDownload: false
+          });
+          hideTransferProgress(8000);
+          return;
+        }
         if (errorOccurred) {
-          showToast(`Completed upload with some errors`, 'warn', '️');
+          showToast(`Uploaded ${successCount}/${files.length} file(s) with errors`, 'warn', '️');
         } else {
           showToast(`Uploaded ${files.length} file(s) to PC!`, 'success');
         }
         showTransferProgress({
-          badge: errorOccurred ? 'COMPLETED' : 'ALL UPLOADED',
+          badge: errorOccurred ? 'PARTIAL UPLOAD' : 'ALL UPLOADED',
           badgeClass: 'badge-download',
-          filename: `${files.length} file(s)`,
+          filename: `${successCount}/${files.length} file(s)`,
           percent: 100,
-          status: errorOccurred ? 'Completed with warnings/errors' : 'All Transfers Complete! Saved on PC',
+          status: errorOccurred ? `Saved ${successCount} of ${files.length} file(s) on PC` : 'All Transfers Complete! Saved on PC',
           speed: 'Saved to PC',
           showOpenPc: true,
           onOpenPc: () => openLocationOnPc(state.currentFsPath),
@@ -7897,6 +7927,8 @@
               return;
             }
             errorOccurred = true;
+          } else {
+            successCount++;
           }
           uploadNext();
         };
@@ -7907,7 +7939,9 @@
             transferInitiated = true;
           }
           if (e.lengthComputable && e.total > 0) {
-            const percent = Math.min(100, Math.round((e.loaded / e.total) * 100));
+            // Cap upload progress at 99% until PC confirms HTTP 200 save completion
+            const rawPct = Math.round((e.loaded / e.total) * 100);
+            const percent = Math.min(99, rawPct);
             const loadedMB = (e.loaded / (1024 * 1024)).toFixed(1);
             const totalMB = (e.total / (1024 * 1024)).toFixed(1);
             const duration = (Date.now() - startTime) / 1000;
@@ -7917,7 +7951,7 @@
               badgeClass: 'badge-upload',
               filename: file.name,
               percent: percent,
-              status: `Uploading ${loadedMB} MB of ${totalMB} MB (${percent}%)`,
+              status: rawPct >= 100 ? `Saving "${file.name}" on PC...` : `Uploading ${loadedMB} MB of ${totalMB} MB (${percent}%)`,
               speed: `${speedMB} MB/s`,
               isDownload: false
             });
