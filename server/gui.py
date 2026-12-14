@@ -4298,6 +4298,8 @@ class PCDeckProGUI:
                 cmd = (
                     'netsh advfirewall firewall add rule name="PCDeck Pro Port 8000" dir=in action=allow protocol=TCP localport=8000 profile=any'
                     ' & netsh advfirewall firewall add rule name="PCDeck Pro SSL Port 8443" dir=in action=allow protocol=TCP localport=8443 profile=any'
+                    ' & netsh advfirewall firewall add rule name="PCDeck Pro Mic Stream Port 8002" dir=in action=allow protocol=TCP localport=8002 profile=any'
+                    ' & netsh advfirewall firewall add rule name="PCDeck Pro Audio Stream Port 8003" dir=in action=allow protocol=TCP localport=8003 profile=any'
                     ' & netsh advfirewall firewall add rule name="PCDeck Pro UDP Discovery" dir=in action=allow protocol=UDP localport=8001 profile=any'
                 )
                 ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", f"/c {cmd}", None, 0)
@@ -4648,7 +4650,21 @@ class PCDeckProGUI:
         self.server_thread.start()
 
         if hasattr(self, "status_pill") and self.status_pill.winfo_exists():
-            self.status_pill.config(text="● SERVER ONLINE", bg=C_SUCCESS, fg=C_BG)
+            self.status_pill.config(text="● STARTING...", bg=C_WARNING, fg=C_BG)
+
+        def _poll_server_started(attempt: int = 0):
+            if self._manually_stopped or not self.is_running:
+                return
+            srv = getattr(self, "server", None)
+            if srv is not None and getattr(srv, "started", False):
+                if hasattr(self, "status_pill") and self.status_pill.winfo_exists():
+                    self.status_pill.config(text="● SERVER ONLINE", bg=C_SUCCESS, fg=C_BG)
+                return
+            if attempt < 80 and hasattr(self, "root") and self.root:
+                self.root.after(80, lambda: _poll_server_started(attempt + 1))
+
+        if hasattr(self, "root") and self.root:
+            self.root.after(80, _poll_server_started)
 
     def restart_server(self):
         if self.server:

@@ -43,6 +43,7 @@ class AudioStreamer:
         self._subscribers_lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
         self._capture_gen = 0
+        self._ready_event = threading.Event()
 
         # Native Direct TCP audio stream clients (port 8003)
         self._tcp_clients = set()
@@ -103,6 +104,7 @@ class AudioStreamer:
                 return
             self._capture_gen += 1
             gen = self._capture_gen
+            self._ready_event.clear()
             self.is_running = True
             self.capture_thread = threading.Thread(
                 target=self._run_capture, args=(gen,), daemon=True, name="AudioLoopbackCapture"
@@ -186,20 +188,29 @@ class AudioStreamer:
                     return
                 self.stream = local_stream
             local_stream.start_stream()
+            self._ready_event.set()
 
             silence_chunk = b"\x00" * (self.chunk_size * self.channels * 2)
+            # Prime new subscribers immediately (~42ms) so client prebuffers fill without waiting on Windows audio activity
+            for _ in range(4):
+                if not self.is_running or (gen is not None and gen != self._capture_gen):
+                    break
+                self._broadcast_chunk(silence_chunk)
+            start_ts = time.time()
 
             while self.is_running and (gen is None or gen == self._capture_gen):
                 now = time.time()
-                # If Windows audio renderer is completely idle / silent for > 400ms, send keep-alive silence chunk
-                if now - self._last_audio_time > 0.40:
+                # Fast keep-alive (25ms) during first 0.6s after start, then 250ms idle keep-alive
+                idle_limit = 0.025 if (now - start_ts) < 0.6 else 0.25
+                if now - self._last_audio_time > idle_limit:
                     self._broadcast_chunk(silence_chunk)
                     self._last_audio_time = now
-                time.sleep(0.05)
+                time.sleep(0.02 if (now - start_ts) < 0.6 else 0.05)
 
         except Exception:
             pass
         finally:
+            self._ready_event.set()
             with self._lifecycle_lock:
                 is_owner = (gen is None or gen == self._capture_gen)
                 if is_owner:
@@ -400,6 +411,8 @@ class AudioStreamer:
             self._subscribers.add((loop, q))
             self.active_listeners = len(self._subscribers)
         self.start()
+        if not self._ready_event.is_set():
+            self._ready_event.wait(timeout=0.35)
         return q
 
     def unregister_subscriber(self, q: asyncio.Queue):

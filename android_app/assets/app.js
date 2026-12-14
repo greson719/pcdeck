@@ -2782,6 +2782,9 @@
       }
     }
     if (storedToken && mainWs && mainWs.readyState === WebSocket.OPEN) {
+      if (window.AndroidApp && typeof window.AndroidApp.setPairingToken === 'function') {
+        try { window.AndroidApp.setPairingToken(storedToken); } catch (e) {}
+      }
       try { mainWs.send(`pair,${storedToken}`); } catch (e) {}
     } else if (mainWs && mainWs.readyState === WebSocket.OPEN) {
       try { mainWs.send('get_token'); } catch (e) {}
@@ -2881,6 +2884,9 @@
       const serverToken = data.substring(6).trim();
       if (serverToken) {
         try { localStorage.setItem('pcdeck_token', serverToken); } catch (e) {}
+        if (window.AndroidApp && typeof window.AndroidApp.setPairingToken === 'function') {
+          try { window.AndroidApp.setPairingToken(serverToken); } catch (e) {}
+        }
         // Immediately complete two-way handshake on mainWs
         if (mainWs && mainWs.readyState === WebSocket.OPEN) {
           try { mainWs.send(`pair,${serverToken}`); } catch (e) {}
@@ -4738,6 +4744,7 @@
     if (el.btnPhoneFsUploadToPc && el.filePicker) {
       el.btnPhoneFsUploadToPc.onclick = () => {
         vibrate(18);
+        el.filePicker.value = '';
         el.filePicker.accept = '*/*';
         el.filePicker.click();
       };
@@ -4804,6 +4811,7 @@
     if (el.btnFsUploadHere && el.filePicker) {
       el.btnFsUploadHere.onclick = () => {
         vibrate(18);
+        el.filePicker.value = '';
         el.filePicker.accept = '*/*';
         el.filePicker.click();
       };
@@ -4811,6 +4819,7 @@
       el.filePicker.onchange = () => {
         if (el.filePicker.files && el.filePicker.files.length > 0) {
           uploadFilesToCurrentDir(el.filePicker.files);
+          el.filePicker.value = '';
         }
       };
     }
@@ -6408,7 +6417,9 @@
       if (onDone) onDone();
       return;
     }
-    const canStreamToBlob = typeof fetch === 'function' && typeof Blob !== 'undefined' && knownBytes > 0 && knownBytes <= MAX_BROWSER_BLOB_BYTES;
+    // Over HTTP (:8000), trigger direct native browser download synchronously inside user gesture (0 JS RAM, never gesture-blocked).
+    // Reserve fetch() + Blob for HTTPS (:8443) where self-signed TLS cert blocks Android's DownloadManager.
+    const canStreamToBlob = isHttpsBrowser && typeof fetch === 'function' && typeof Blob !== 'undefined' && knownBytes > 0 && knownBytes <= MAX_BROWSER_BLOB_BYTES;
 
     if (canStreamToBlob) {
       const startedAt = Date.now();
@@ -7844,11 +7855,6 @@
           isDownload: false
         });
 
-        // Pre-flight ping to flush stale keep-alive sockets before launching file stream
-        try {
-          fetch(getPcApiUrl(`/api/ping?_t=${Date.now()}`), { cache: 'no-store' }).catch(() => {});
-        } catch (_) {}
-
         const uploadUrl = getPcApiUrl(`/api/fs/upload-stream?filename=${encodeURIComponent(file.name)}&dest_dir=${encodeURIComponent(state.currentFsPath || '')}&_t=${Date.now()}`);
         const xhr = new XMLHttpRequest();
         activeUploadXhr = xhr; // expose for X button cancellation
@@ -9015,6 +9021,7 @@
   let audioVisualizerAnimId = null;
   let audioConnecting = false;
   let audioSessionId = 0;
+  let _audioWorkletModuleCtx = null;
   const scheduledAudioSources = new Set();
 
   // Ultra-Low-Latency Jitter-Free Circular Ring Buffer Audio Engine
@@ -9055,7 +9062,17 @@
       }
     }
     if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+      try { audioCtx.resume().catch(() => {}); } catch (e) {}
+    }
+    // Synchronously unlock browser/WebView WebAudio output on user gesture before any async awaits
+    if (audioCtx && audioCtx.state !== 'closed') {
+      try {
+        const silentBuf = audioCtx.createBuffer(1, 1, audioCtx.sampleRate || 48000);
+        const silentSrc = audioCtx.createBufferSource();
+        silentSrc.buffer = silentBuf;
+        silentSrc.connect(audioCtx.destination);
+        silentSrc.start(0);
+      } catch (e) {}
     }
     if (!window._pcdeckAudioGestureBound) {
       window._pcdeckAudioGestureBound = true;
@@ -9196,11 +9213,13 @@
       audioStreamActive = false;
       return;
     }
-    stopAudioStream(false);
+    // Keep audioCtx running during internal reset (never suspend right before resume!)
+    stopAudioStream(false, false);
     const session = ++audioSessionId;
     userManuallyStoppedAudio = false;
     audioConnecting = true;
     updateAudioUi(true);
+    if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Connecting...';
 
     // 1. Native Android Low-Latency Hardware Audio Engine (AudioRelay grade)
     if (window.AndroidApp && typeof window.AndroidApp.startNativeAudioStream === 'function') {
@@ -9221,7 +9240,6 @@
 
     ensureAudioContext();
     if (audioCtx && audioCtx.state === 'suspended') {
-      // Non-blocking resume so WS connection opens immediately even before first tap
       try { audioCtx.resume().catch(() => {}); } catch (e) {}
     }
 
@@ -9240,9 +9258,26 @@
     const audioWsUrl = `${wsProto}//${host}:${port}/ws/audio${tokenParam}`;
 
     try {
-      // Ensure dedicated AudioWorklet thread is initialized BEFORE opening socket
-      await initAudioPlayerEngine();
-      if (session !== audioSessionId || userManuallyStoppedAudio) return;
+      // Open WebSocket immediately in parallel with AudioWorklet initialization so zero startup frames wait on script loading
+      let engineReady = false;
+      const pendingPcmChunks = [];
+      const enginePromise = initAudioPlayerEngine().then(() => {
+        if (session !== audioSessionId || userManuallyStoppedAudio) return;
+        engineReady = true;
+        while (pendingPcmChunks.length > 0) {
+          const buf = pendingPcmChunks.shift();
+          if (audioWorkletReady && audioWorkletNode) {
+            try {
+              audioWorkletNode.port.postMessage(buf, [buf]);
+            } catch (e) {
+              playPcmChunk(buf);
+            }
+          } else {
+            playPcmChunk(buf);
+          }
+        }
+      });
+
       const ws = new WebSocket(audioWsUrl);
       audioWs = ws;
       ws.binaryType = 'arraybuffer';
@@ -9255,6 +9290,9 @@
         audioStreamActive = true;
         audioConnecting = false;
         updateAudioUi(true);
+        if (audioCtx && audioCtx.state === 'suspended') {
+          try { audioCtx.resume().catch(() => {}); } catch (e) {}
+        }
       };
 
       ws.onmessage = (event) => {
@@ -9277,6 +9315,15 @@
         }
 
         if (event.data instanceof ArrayBuffer) {
+          if (audioCtx && audioCtx.state === 'suspended') {
+            try { audioCtx.resume().catch(() => {}); } catch (e) {}
+          }
+          if (!engineReady) {
+            if (pendingPcmChunks.length < 32) {
+              pendingPcmChunks.push(event.data);
+            }
+            return;
+          }
           if (audioWorkletReady && audioWorkletNode) {
             try {
               // Direct zero-copy transfer to dedicated background AudioWorklet thread
@@ -9307,6 +9354,8 @@
         }
       };
 
+      await enginePromise;
+
     } catch (e) {
       audioConnecting = false;
       if (session === audioSessionId && !userManuallyStoppedAudio) {
@@ -9331,26 +9380,29 @@
     // 3. Permanent Solution: Dedicated Real-Time Audio Thread (AudioWorklet)
     // Runs on dedicated high-priority OS audio thread, immune to 60 FPS video & trackpad swipes
     if (audioCtx.audioWorklet && typeof audioCtx.audioWorklet.addModule === 'function') {
-      let moduleLoaded = false;
+      let moduleLoaded = (_audioWorkletModuleCtx === audioCtx);
 
       // 1. Try static asset modules first (works across browser & Android WebView)
-      const moduleCandidates = [
-        'audio-worklet-processor.js',
-        '/audio-worklet-processor.js',
-      ];
-      if (window.location.protocol.startsWith('http')) {
-        const host = state.serverHost || window.location.hostname || '127.0.0.1';
-        const port = getActiveServerPort();
-        const httpProto = window.location.protocol === 'https:' ? 'https:' : 'http:';
-        moduleCandidates.push(`${httpProto}//${host}:${port}/audio-worklet-processor.js`);
-      }
+      if (!moduleLoaded) {
+        const moduleCandidates = [
+          'audio-worklet-processor.js',
+          '/audio-worklet-processor.js',
+        ];
+        if (window.location.protocol.startsWith('http')) {
+          const host = state.serverHost || window.location.hostname || '127.0.0.1';
+          const port = getActiveServerPort();
+          const httpProto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+          moduleCandidates.push(`${httpProto}//${host}:${port}/audio-worklet-processor.js`);
+        }
 
-      for (const candidate of moduleCandidates) {
-        try {
-          await audioCtx.audioWorklet.addModule(candidate);
-          moduleLoaded = true;
-          break;
-        } catch (e) {}
+        for (const candidate of moduleCandidates) {
+          try {
+            await audioCtx.audioWorklet.addModule(candidate);
+            moduleLoaded = true;
+            _audioWorkletModuleCtx = audioCtx;
+            break;
+          } catch (e) {}
+        }
       }
 
       // 2. Blob fallback if file access was restricted
@@ -9775,7 +9827,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     });
   }
 
-  function stopAudioStream(notifyUi = true) {
+  function stopAudioStream(notifyUi = true, suspendCtx = true) {
     audioSessionId++;
     audioStreamActive = false;
     audioConnecting = false;
@@ -9817,7 +9869,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       teardownHtml5Fallback(element);
     }
 
-    if (audioCtx && audioCtx.state === 'running') {
+    if (suspendCtx && audioCtx && audioCtx.state === 'running') {
       try {
         audioCtx.suspend().catch(() => {});
       } catch(e) {}
@@ -14941,6 +14993,21 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     if (apkPromoCard && isIOSDevice) {
       apkPromoCard.style.display = 'none';
     }
+    // Rewrite any static /PCDeck.apk links to plain HTTP (:8000) so Android DownloadManager never stalls on self-signed HTTPS (:8443)
+    document.querySelectorAll('.js-pcdeck-apk-link').forEach((link) => {
+      link.addEventListener('click', (e) => {
+        const host = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '');
+        const httpPort = (state.serverPort && String(state.serverPort) !== '8443') ? state.serverPort : '8000';
+        if (host) {
+          const directApkUrl = `http://${host}:${httpPort}/PCDeck.apk`;
+          link.href = directApkUrl;
+          if (window.location.protocol === 'https:') {
+            e.preventDefault();
+            window.open(directApkUrl, '_blank', 'noopener');
+          }
+        }
+      });
+    });
 
     const urlParams = new URLSearchParams(window.location.search);
     const urlTab = urlParams.get('tab') || (window.location.hash && window.location.hash.startsWith('#tab-') ? window.location.hash.slice(1) : '');

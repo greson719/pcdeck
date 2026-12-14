@@ -456,6 +456,8 @@ def ensure_windows_firewall_rule():
             rules = [
                 ("PCDeck Pro Port 8000", "TCP", "8000"),
                 ("PCDeck Pro SSL Port 8443", "TCP", "8443"),
+                ("PCDeck Pro Mic Stream Port 8002", "TCP", "8002"),
+                ("PCDeck Pro Audio Stream Port 8003", "TCP", "8003"),
                 ("PCDeck Pro UDP Discovery", "UDP", "8001"),
             ]
             for rule_name, proto, local_port in rules:
@@ -4173,7 +4175,8 @@ async def websocket_audio_endpoint(websocket: WebSocket):
     await websocket.accept()
     if wifi_latency_manager:
         wifi_latency_manager.optimize_socket_for_low_latency(websocket)
-    audio_queue = audio_streamer.register_subscriber()
+    loop = asyncio.get_running_loop()
+    audio_queue = await asyncio.to_thread(audio_streamer.register_subscriber, loop)
 
     try:
         # Send audio configuration handshake: "cfg,{sample_rate},{channels},16"

@@ -198,5 +198,26 @@ def test_audio_low_latency_and_ux_contracts():
     assert "MAX_BROWSER_BLOB_BYTES = 64 * 1024 * 1024" in js
     assert "isWesternTier1User" not in js
     assert "screenConnectTimeoutTimer" in js
+    assert "stopAudioStream(false, false)" in js
+    assert "js-pcdeck-apk-link" in html
     assert server_main._PRO_PREVIEW_MAX_SECONDS == 185.0
     assert server_main.FastFileResponse.chunk_size == 262144
+
+
+def test_audio_instant_start_and_transfer_fixes():
+    """Verify instant 1-click audio start, APK HTTP rewrite, and AudioStreamer ready event."""
+    with open(os.path.join(ROOT, "server/audio_streamer.py"), "r", encoding="utf-8") as fh:
+        aud = fh.read()
+    assert "_ready_event" in aud
+    assert "self._ready_event.set()" in aud
+
+    with open(os.path.join(ROOT, "static/app.js"), "r", encoding="utf-8") as fh:
+        js = fh.read()
+    assert "_audioWorkletModuleCtx" in js
+    assert "pendingPcmChunks" in js
+    assert "const canStreamToBlob = isHttpsBrowser &&" in js
+
+    with open(os.path.join(ROOT, "android_app/src/com/pcdeck/app/MainActivity.java"), "r", encoding="utf-8") as fh:
+        java = fh.read()
+    assert "public void setPairingToken(" in java
+    assert "prebufferTarget = 4096" in java

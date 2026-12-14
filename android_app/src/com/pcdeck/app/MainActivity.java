@@ -2644,6 +2644,16 @@ public class MainActivity extends Activity {
             }
         }
 
+        @JavascriptInterface
+        public void setPairingToken(final String token) {
+            if (token != null) {
+                String clean = token.trim();
+                if (clean.matches("^[A-Za-z0-9_-]{0,128}$")) {
+                    mLastPairingToken = clean;
+                }
+            }
+        }
+
         private volatile boolean mNativeAudioActive = false;
         private Thread mNativeAudioThread = null;
         private volatile AudioTrack mNativeAudioTrack = null;
@@ -2734,9 +2744,9 @@ public class MainActivity extends Activity {
                         java.io.InputStream in = sock.getInputStream();
                         byte[] chunk = new byte[2048]; // 512 stereo 16-bit frames (~10.6ms)
 
-                        // 1. Pre-buffer initial cushion to eliminate startup underrun jitter
+                        // 1. Pre-buffer initial cushion to eliminate startup underrun jitter (~21ms)
                         int prebuffered = 0;
-                        final int prebufferTarget = 8192;
+                        final int prebufferTarget = 4096;
                         while (mNativeAudioActive && prebuffered < prebufferTarget && !Thread.currentThread().isInterrupted()) {
                             int r = in.read(chunk, 0, Math.min(chunk.length, prebufferTarget - prebuffered));
                             if (r < 0) break;
