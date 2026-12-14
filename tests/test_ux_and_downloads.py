@@ -234,3 +234,41 @@ def test_audio_instant_start_and_transfer_fixes():
     assert "UPLOAD FAILED" in js
     assert "ensureJsQrLoaded" in js
     assert "resolvedResumeFile != null" in java
+
+
+def test_ws_slow_timer_order_and_concurrent_slice_pacing(tmp_path):
+    """Ensure app.js defines ws before wsSlowWarningTimer, omits _pcdeckDbg, and paces concurrent LAN slices cleanly."""
+    import asyncio
+
+    with open(os.path.join(ROOT, "static/app.js"), "r", encoding="utf-8") as fh:
+        js = fh.read()
+    idx_decl = js.index("let ws = null;")
+    idx_timer = js.index("wsSlowWarningTimer = setTimeout")
+    assert idx_decl < idx_timer
+    assert "ws = new WebSocket(state.wsUrl)" in js
+    assert "_pcdeckDbg" not in js
+
+    payload = bytes(range(256)) * 1024  # 256 KB
+    fpath = tmp_path / "parallel_test.bin"
+    fpath.write_bytes(payload)
+
+    async def _run_concurrent_slices():
+        client_ip = "10.72.92.233"
+
+        async def _consume(start: int, length: int) -> bytes:
+            out = bytearray()
+            async for chunk in server_main._stream_file_slice(
+                str(fpath), start, length, chunk_size=32768, client_ip=client_ip
+            ):
+                out.extend(chunk)
+            return bytes(out)
+
+        s1 = asyncio.create_task(_consume(0, 81920))
+        s2 = asyncio.create_task(_consume(81920, 81920))
+        s3 = asyncio.create_task(_consume(163840, 98304))
+        parts = await asyncio.gather(s1, s2, s3)
+        assert b"".join(parts) == payload
+        pacer = server_main._get_ip_tx_pacer(client_ip)
+        assert pacer.active == 0
+
+    asyncio.run(_run_concurrent_slices())

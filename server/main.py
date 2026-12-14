@@ -20,6 +20,7 @@ import shutil
 import threading
 import time
 import urllib.parse
+import weakref
 from contextlib import asynccontextmanager
 from typing import Optional, Set, List, Dict, Any, Tuple
 
@@ -1896,22 +1897,115 @@ async def verify_file_on_pc(
         return JSONResponse(status_code=400, content={"status": "error", "error": str(e)})
 
 
-async def _stream_file_slice(target_path: str, start: int, length: int, chunk_size: int = 65536):
-    """Stream an exact byte slice in 64KB chunks, yielding so single-loop WS controls never starve."""
+_IP_TX_PACERS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, Any]]" = weakref.WeakKeyDictionary()
+
+
+class _IpTxPacer:
+    """Per-client-IP turn gate and adaptive pacing for _stream_file_slice.
+
+    Mobile browsers (e.g. Chrome Parallel Download) open multiple simultaneous
+    TCP Range streams that burst into kernel buffers and stall 2.4 GHz USB Wi-Fi
+    dongles. Serializing chunk dispatch per IP and smoothing burst cadence keeps
+    TX queues shallow without blocking HTTP 200/206 response headers.
+    """
+
+    def __init__(self, is_local: bool = False):
+        self.lock = asyncio.Lock()
+        self.active = 0
+        self.is_local = is_local
+        self.last_tx = 0.0
+        self.extra_delay = 0.0
+        self.backoff_until = 0.0
+
+
+def _get_ip_tx_pacer(client_ip: str) -> _IpTxPacer:
+    loop = asyncio.get_running_loop()
+    per_loop = _IP_TX_PACERS.get(loop)
+    if per_loop is None:
+        per_loop = {}
+        _IP_TX_PACERS[loop] = per_loop
+    key = client_ip or "unknown"
+    pacer = per_loop.get(key)
+    if pacer is None:
+        is_local = key in ("unknown", "", "127.0.0.1", "::1", "testclient")
+        pacer = _IpTxPacer(is_local=is_local)
+        per_loop[key] = pacer
+    return pacer
+
+
+def _is_constrained_wifi_link() -> bool:
+    if not wifi_latency_manager:
+        return True
+    try:
+        hw = wifi_latency_manager.get_hardware_info(cached_only=True) or {}
+    except Exception:
+        return True
+    band = str(hw.get("band") or "2.4GHz")
+    speed = float(hw.get("speed_mbps") or 0.0)
+    if band == "2.4GHz":
+        return True
+    if speed <= 0.0 or speed <= 150.0:
+        return True
+    return False
+
+
+async def _stream_file_slice(
+    target_path: str,
+    start: int,
+    length: int,
+    chunk_size: int = 65536,
+    client_ip: str = "",
+):
+    """Stream an exact byte slice with per-IP TX pacing so parallel TCP Range streams don't saturate slow Wi-Fi."""
     remaining = max(0, int(length))
     if remaining == 0:
         return
-    with open(target_path, "rb") as fh:
-        fh.seek(start)
-        while remaining > 0:
-            to_read = chunk_size if remaining > chunk_size else remaining
-            buf = await asyncio.to_thread(fh.read, to_read)
-            if not buf:
-                break
-            remaining -= len(buf)
-            yield buf
-            if remaining > 0:
-                await asyncio.sleep(0)
+    pacer = _get_ip_tx_pacer(client_ip)
+    pacer.active += 1
+    try:
+        with open(target_path, "rb") as fh:
+            fh.seek(start)
+            while remaining > 0:
+                constrained = (not pacer.is_local) and (
+                    pacer.active >= 2 or pacer.extra_delay > 0.006 or _is_constrained_wifi_link()
+                )
+                effective_chunk = min(chunk_size, 32768) if constrained else chunk_size
+                to_read = effective_chunk if remaining > effective_chunk else remaining
+                buf = await asyncio.to_thread(fh.read, to_read)
+                if not buf:
+                    break
+                remaining -= len(buf)
+
+                if not pacer.is_local:
+                    now = time.monotonic()
+                    if now > pacer.backoff_until and pacer.extra_delay > 0.0:
+                        pacer.extra_delay = max(0.0, pacer.extra_delay - 0.002)
+                    if pacer.active >= 2:
+                        base_gap = 0.014
+                    elif constrained:
+                        base_gap = 0.010
+                    else:
+                        base_gap = 0.002
+                    target_gap = base_gap + pacer.extra_delay
+
+                    async with pacer.lock:
+                        now_locked = time.monotonic()
+                        wait_s = (pacer.last_tx + target_gap) - now_locked
+                        if wait_s > 0:
+                            await asyncio.sleep(wait_s)
+                        pacer.last_tx = time.monotonic()
+
+                t_send_start = time.monotonic()
+                yield buf
+                send_elapsed = time.monotonic() - t_send_start
+                if not pacer.is_local and send_elapsed > 0.040:
+                    pacer.backoff_until = time.monotonic() + 2.0
+                    pacer.extra_delay = min(0.035, pacer.extra_delay + 0.008)
+
+                if remaining > 0 and pacer.is_local:
+                    await asyncio.sleep(0)
+    finally:
+        pacer.active = max(0, pacer.active - 1)
 
 
 @app.api_route("/api/fs/download", methods=["GET", "POST", "OPTIONS", "HEAD"])
@@ -1934,6 +2028,7 @@ async def download_any_file(
         clean_filename = os.path.basename(target_path)
         st = os.stat(target_path)
         file_size = st.st_size
+        client_ip = request.client.host if request.client else ""
         ascii_fallback = clean_filename.encode("ascii", "ignore").decode("ascii").replace('"', "'") or "download.bin"
         quoted_utf8 = urllib.parse.quote(clean_filename, safe="")
         disp_val = f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quoted_utf8}'
@@ -1964,7 +2059,7 @@ async def download_any_file(
                 )
             content_length = (end - start) + 1
             return StreamingResponse(
-                _stream_file_slice(target_path, start, content_length, chunk_size=65536),
+                _stream_file_slice(target_path, start, content_length, chunk_size=65536, client_ip=client_ip),
                 status_code=206,
                 media_type="application/octet-stream",
                 headers={
@@ -1975,7 +2070,7 @@ async def download_any_file(
             )
 
         return StreamingResponse(
-            _stream_file_slice(target_path, 0, file_size, chunk_size=65536),
+            _stream_file_slice(target_path, 0, file_size, chunk_size=65536, client_ip=client_ip),
             status_code=200,
             media_type="application/octet-stream",
             headers={**base_headers, "Content-Length": str(file_size)},
@@ -2054,8 +2149,9 @@ async def stream_media_file(
             if open_ended and (end - start + 1) > max_slice:
                 end = min(file_size - 1, start + max_slice - 1)
             content_length = (end - start) + 1
+            client_ip = request.client.host if request.client else ""
             return StreamingResponse(
-                _stream_file_slice(target_path, start, content_length, chunk_size=65536),
+                _stream_file_slice(target_path, start, content_length, chunk_size=65536, client_ip=client_ip),
                 status_code=206,
                 media_type=media_type,
                 headers={

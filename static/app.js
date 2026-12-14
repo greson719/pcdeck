@@ -2246,7 +2246,6 @@
     if (!state.connected || !mainWs || mainWs.readyState !== WebSocket.OPEN) {
       updateStatus('connecting', 'Connecting...');
     }
-    if (window._pcdeckDbg) window._pcdeckDbg('ws_connect', `${protocol}//${host}:${port}/ws (tok=${storedToken ? 'yes' : 'no'})`);
 
     state.wsUrl = targetWsUrl;
     state.screenWsUrl = targetScreenWsUrl;
@@ -2267,8 +2266,9 @@
     }
 
     // Stable Connect Timeout (7000ms) + 4s slow-Wi-Fi warning so users don't assume it's frozen
-    let wsSlowWarningTimer = setTimeout(() => {
-      if (!state.connected && mainWs === ws && ws.readyState === WebSocket.CONNECTING) {
+    let ws = null;
+    const wsSlowWarningTimer = setTimeout(() => {
+      if (!state.connected && ws && mainWs === ws && ws.readyState === WebSocket.CONNECTING) {
         updateStatus('connecting', 'Slow Wi-Fi — still connecting...');
       }
     }, 4000);
@@ -2286,7 +2286,7 @@
     }, 7000);
 
     try {
-      const ws = new WebSocket(state.wsUrl);
+      ws = new WebSocket(state.wsUrl);
       ws.binaryType = 'arraybuffer';
       mainWs = ws;
       mainWs.onopen = (e) => {
@@ -2331,7 +2331,6 @@
   let screenLoaderInterval = null;
 
   function hideScreenLoader() {
-    if (!screenFirstFrameSeen && window._pcdeckDbg) window._pcdeckDbg('first_frame', 'rendered');
     screenFirstFrameSeen = true;
     if (screenLoaderInterval) {
       clearInterval(screenLoaderInterval);
@@ -2625,10 +2624,8 @@
       }
       const ws = new WebSocket(screenWsUrl);
       screenWs = ws;
-      if (window._pcdeckDbg) window._pcdeckDbg('screen_ws_new', screenWsUrl.replace(/token=[^&]+/, 'token=***'));
       screenConnectTimeoutTimer = setTimeout(() => {
         if (ws === screenWs && ws.readyState === WebSocket.CONNECTING) {
-          if (window._pcdeckDbg) window._pcdeckDbg('screen_ws_timeout', '3500ms');
           try { ws.close(); } catch (e) {}
           connectScreenWs(true);
         }
@@ -2640,7 +2637,6 @@
           clearTimeout(screenConnectTimeoutTimer);
           screenConnectTimeoutTimer = null;
         }
-        if (window._pcdeckDbg) window._pcdeckDbg('screen_ws_open', 'ok');
         state.screenConnected = true;
         lastScreenFrameReceivedTime = Date.now();
         lastVideoFrameReceivedTime = Date.now();
@@ -2668,7 +2664,6 @@
       };
       ws.onclose = (ev) => {
         if (ws !== screenWs) return;
-        if (window._pcdeckDbg) window._pcdeckDbg('screen_ws_close', 'code=' + (ev ? ev.code : '?'));
         state.screenConnected = false;
         const isAuthClose = ev && ev.code === 4003;
         if ((state.connected || state.activeTab === 'tab-screen') && !screenReconnectTimer) {
@@ -2749,7 +2744,6 @@
   let reconnectAttempts = 0;
 
   function onMainWsOpen() {
-    if (window._pcdeckDbg) window._pcdeckDbg('ws_open', state.serverHost + ':' + state.serverPort);
     reconnectAttempts = 0;
     state.connected = true;
     updateStatus('connected', 'Connected');
@@ -3010,7 +3004,6 @@
   function onMainWsClose(ev) {
     const closeReason = (ev && ev.reason) ? String(ev.reason) : '';
     const isSuperseded = closeReason.indexOf('Superseded') !== -1 || (ev && ev.code === 1000 && closeReason.length > 0);
-    if (window._pcdeckDbg) window._pcdeckDbg('ws_close', 'attempts=' + reconnectAttempts + (closeReason ? ' reason=' + closeReason : ''));
     clearWsConnectTimeout();
     clearStoreReviewTimers();
     stopUltraLowLatencyBeacon();
@@ -15075,7 +15068,6 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
   window.openBrowserSslModal = openBrowserSslModal;
 
   function bootstrap() {
-    if (window._pcdeckDbg) window._pcdeckDbg('appjs_bootstrap', 'start');
     initDomElements();
     loadSettings();
     initScreenTouchDisplay();
