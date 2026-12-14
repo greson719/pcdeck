@@ -247,10 +247,27 @@ def test_ws_slow_timer_order_and_concurrent_slice_pacing(tmp_path):
     assert idx_decl < idx_timer
     assert "ws = new WebSocket(state.wsUrl)" in js
     assert "_pcdeckDbg" not in js
+    assert "single=1" in js
 
     payload = bytes(range(256)) * 1024  # 256 KB
     fpath = tmp_path / "parallel_test.bin"
     fpath.write_bytes(payload)
+
+    c = TestClient(server_main.app)
+    single_resp = c.get(f"/api/fs/download?path={fpath}&single=1")
+    assert single_resp.status_code == 200
+    assert single_resp.headers.get("Accept-Ranges") == "none"
+    assert single_resp.content == payload
+
+    chrome_ua = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    mob_resp = c.get(f"/api/fs/download?path={fpath}", headers={"User-Agent": chrome_ua})
+    assert mob_resp.status_code == 200
+    assert mob_resp.headers.get("Accept-Ranges") == "none"
+
+    webview_ua = "Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+    wv_resp = c.get(f"/api/fs/download?path={fpath}", headers={"User-Agent": webview_ua})
+    assert wv_resp.status_code == 200
+    assert wv_resp.headers.get("Accept-Ranges") == "bytes"
 
     async def _run_concurrent_slices():
         client_ip = "10.72.92.233"

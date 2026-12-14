@@ -1916,6 +1916,7 @@ class _IpTxPacer:
         self.last_tx = 0.0
         self.extra_delay = 0.0
         self.backoff_until = 0.0
+        self.last_decay = 0.0
 
 
 def _get_ip_tx_pacer(client_ip: str) -> _IpTxPacer:
@@ -1956,20 +1957,27 @@ async def _stream_file_slice(
     chunk_size: int = 65536,
     client_ip: str = "",
 ):
-    """Stream an exact byte slice with per-IP TX pacing so parallel TCP Range streams don't saturate slow Wi-Fi."""
+    """Stream an exact byte slice with slow-start warmup + per-IP TX pacing to prevent Wi-Fi bufferbloat."""
     remaining = max(0, int(length))
     if remaining == 0:
         return
     pacer = _get_ip_tx_pacer(client_ip)
     pacer.active += 1
+    chunk_idx = 0
     try:
         with open(target_path, "rb") as fh:
             fh.seek(start)
             while remaining > 0:
+                chunk_idx += 1
                 constrained = (not pacer.is_local) and (
                     pacer.active >= 2 or pacer.extra_delay > 0.006 or _is_constrained_wifi_link()
                 )
-                effective_chunk = min(chunk_size, 32768) if constrained else chunk_size
+                if not pacer.is_local and chunk_idx == 1:
+                    effective_chunk = min(chunk_size, 8192)
+                elif constrained:
+                    effective_chunk = min(chunk_size, 16384)
+                else:
+                    effective_chunk = chunk_size
                 to_read = effective_chunk if remaining > effective_chunk else remaining
                 buf = await asyncio.to_thread(fh.read, to_read)
                 if not buf:
@@ -1978,29 +1986,41 @@ async def _stream_file_slice(
 
                 if not pacer.is_local:
                     now = time.monotonic()
-                    if now > pacer.backoff_until and pacer.extra_delay > 0.0:
+                    if now > pacer.backoff_until and pacer.extra_delay > 0.0 and (now - pacer.last_decay) >= 1.0:
+                        pacer.last_decay = now
                         pacer.extra_delay = max(0.0, pacer.extra_delay - 0.002)
-                    if pacer.active >= 2:
-                        base_gap = 0.014
-                    elif constrained:
-                        base_gap = 0.010
+
+                    if chunk_idx == 1:
+                        # Send first small 8 KB segment immediately to wake 802.11 PSM without delay
+                        target_gap = 0.0
+                    elif chunk_idx <= 12:
+                        # Gentle ~350ms slow-start warmup so initial ACKs return before SO_SNDBUF fills
+                        target_gap = (0.032 if constrained else 0.008) + pacer.extra_delay
                     else:
-                        base_gap = 0.002
-                    target_gap = base_gap + pacer.extra_delay
+                        if pacer.active >= 2:
+                            base_gap = 0.016
+                        elif constrained:
+                            base_gap = 0.012
+                        else:
+                            base_gap = 0.002
+                        target_gap = base_gap + pacer.extra_delay
 
                     async with pacer.lock:
-                        now_locked = time.monotonic()
-                        wait_s = (pacer.last_tx + target_gap) - now_locked
-                        if wait_s > 0:
-                            await asyncio.sleep(wait_s)
+                        if target_gap > 0.0:
+                            now_locked = time.monotonic()
+                            wait_s = (pacer.last_tx + target_gap) - now_locked
+                            if wait_s > 0:
+                                await asyncio.sleep(wait_s)
                         pacer.last_tx = time.monotonic()
 
                 t_send_start = time.monotonic()
                 yield buf
                 send_elapsed = time.monotonic() - t_send_start
-                if not pacer.is_local and send_elapsed > 0.040:
-                    pacer.backoff_until = time.monotonic() + 2.0
-                    pacer.extra_delay = min(0.035, pacer.extra_delay + 0.008)
+                if not pacer.is_local and send_elapsed > 0.030:
+                    now_post = time.monotonic()
+                    pacer.backoff_until = now_post + 2.5
+                    pacer.last_decay = now_post
+                    pacer.extra_delay = min(0.045, pacer.extra_delay + 0.006)
 
                 if remaining > 0 and pacer.is_local:
                     await asyncio.sleep(0)
@@ -2029,18 +2049,29 @@ async def download_any_file(
         st = os.stat(target_path)
         file_size = st.st_size
         client_ip = request.client.host if request.client else ""
+        single_stream = (request.query_params.get("single") or "") == "1"
+        range_header = request.headers.get("range") or request.headers.get("Range")
+        ua_lower = (request.headers.get("user-agent") or "").lower()
+        is_mobile_browser_ua = ("android" in ua_lower and "; wv)" not in ua_lower) or (
+            any(tok in ua_lower for tok in ("iphone", "ipad")) and "safari" in ua_lower
+        )
+        disable_parallel_split = (
+            (single_stream or is_mobile_browser_ua) and not range_header and request.method != "HEAD"
+        )
+
         ascii_fallback = clean_filename.encode("ascii", "ignore").decode("ascii").replace('"', "'") or "download.bin"
         quoted_utf8 = urllib.parse.quote(clean_filename, safe="")
         disp_val = f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quoted_utf8}'
         base_headers = {
             **cors_headers,
-            "Accept-Ranges": "bytes",
+            "Accept-Ranges": "none" if disable_parallel_split else "bytes",
             "Content-Disposition": disp_val,
-            "ETag": f'W/"{st.st_mtime_ns}-{file_size}"',
-            "Last-Modified": email.utils.formatdate(st.st_mtime, usegmt=True),
             "Cache-Control": "no-cache, must-revalidate",
             "X-Content-Type-Options": "nosniff",
         }
+        if not disable_parallel_split:
+            base_headers["ETag"] = f'W/"{st.st_mtime_ns}-{file_size}"'
+            base_headers["Last-Modified"] = email.utils.formatdate(st.st_mtime, usegmt=True)
 
         if request.method == "HEAD":
             return Response(
@@ -2049,7 +2080,6 @@ async def download_any_file(
                 headers={**base_headers, "Content-Length": str(file_size)},
             )
 
-        range_header = request.headers.get("range") or request.headers.get("Range")
         if range_header and file_size > 0:
             start, end, satisfiable = _parse_range(range_header, file_size)
             if not satisfiable:
@@ -2450,28 +2480,43 @@ def serve_resumable(
     download_name: str,
     media_type: str,
     range_header: Optional[str] = None,
+    client_ip: str = "",
 ):
-    """Stream a file with native asynchronous byte-range resume support.
-
-    Uses Starlette's FileResponse with 256KB chunks which natively handles:
-    - Non-blocking async file streaming via anyio (preventing generator deadlocks)
-    - Full HTTP byte-range slicing (206 Partial Content, Range, Accept-Ranges: bytes)
-    - Reliable mobile browser and Android DownloadManager downloads over Wi-Fi
-    """
+    """Stream a file with slow-start paced byte-range resume support over LAN Wi-Fi."""
     if not path or not os.path.exists(path) or not os.path.isfile(path):
         return JSONResponse(status_code=404, content={"error": f"{download_name} not found"})
 
+    file_size = os.path.getsize(path)
+    ascii_fallback = download_name.encode("ascii", "ignore").decode("ascii").replace('"', "'") or "download.bin"
+    quoted_utf8 = urllib.parse.quote(download_name, safe="")
     headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Disposition": f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quoted_utf8}',
         "Cache-Control": "no-store, must-revalidate",
         "X-Content-Type-Options": "nosniff",
         "Access-Control-Allow-Origin": "*",
         "Content-Encoding": "identity",
     }
-    return FastFileResponse(
-        path=path,
-        filename=download_name,
+    if range_header and file_size > 0:
+        start, end, satisfiable = _parse_range(range_header, file_size)
+        if not satisfiable:
+            return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{file_size}"})
+        content_length = (end - start) + 1
+        return StreamingResponse(
+            _stream_file_slice(path, start, content_length, chunk_size=65536, client_ip=client_ip),
+            status_code=206,
+            media_type=media_type,
+            headers={
+                **headers,
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Content-Length": str(content_length),
+            },
+        )
+    return StreamingResponse(
+        _stream_file_slice(path, 0, file_size, chunk_size=65536, client_ip=client_ip),
+        status_code=200,
         media_type=media_type,
-        headers=headers,
+        headers={**headers, "Content-Length": str(file_size)},
     )
 
 
@@ -2513,7 +2558,7 @@ async def head_apk():
 @app.get("/PCDeck.apk")
 @app.get("/PCDeck_Pro.apk")
 @app.get("/NeonTrack.apk")
-async def download_apk(range_header: Optional[str] = Header(None, alias="Range")):
+async def download_apk(request: Request, range_header: Optional[str] = Header(None, alias="Range")):
     """Direct, uncompressed, resumable download for the latest PCDeck Android APK.
 
     The legacy /PCDeck_Pro.apk and /NeonTrack.apk routes are kept so older QR
@@ -2531,10 +2576,11 @@ async def download_apk(range_header: Optional[str] = Header(None, alias="Range")
     if meipass:
         candidates.insert(0, os.path.join(meipass, "static", "PCDeck.apk"))
         candidates.insert(0, os.path.join(meipass, "PCDeck.apk"))
+    client_ip = request.client.host if request.client else ""
     for c in candidates:
         if os.path.exists(c) and os.path.isfile(c) and os.path.getsize(c) > 1000:
             return serve_resumable(
-                c, "PCDeck.apk", "application/vnd.android.package-archive", range_header
+                c, "PCDeck.apk", "application/vnd.android.package-archive", range_header, client_ip=client_ip
             )
     return JSONResponse(status_code=404, content={"error": "PCDeck.apk not found"})
 

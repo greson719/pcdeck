@@ -6451,13 +6451,25 @@
     // Over HTTP (:8000), trigger direct native browser download synchronously inside user gesture (0 JS RAM, never gesture-blocked).
     // Reserve fetch() + Blob for HTTPS (:8443) where self-signed TLS cert blocks Android's DownloadManager.
     const canStreamToBlob = isHttpsBrowser && typeof fetch === 'function' && typeof Blob !== 'undefined' && knownBytes > 0 && knownBytes <= MAX_BROWSER_BLOB_BYTES;
+    const singleDownloadUrl = downloadUrl + (downloadUrl.includes('?') ? '&' : '?') + 'single=1';
 
     if (canStreamToBlob) {
       const startedAt = Date.now();
       let receivedBytes = 0;
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let readInactivityTimer = null;
+      const resetReadTimer = () => {
+        if (readInactivityTimer) clearTimeout(readInactivityTimer);
+        if (controller) {
+          readInactivityTimer = setTimeout(() => {
+            try { controller.abort(); } catch (_) {}
+          }, 25000);
+        }
+      };
+      resetReadTimer();
       fetch(downloadUrl, controller ? { signal: controller.signal } : undefined)
         .then(async (resp) => {
+          resetReadTimer();
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const totalHeader = Number(resp.headers.get('Content-Length') || knownBytes || 0);
           if (totalHeader > MAX_BROWSER_BLOB_BYTES) {
@@ -6473,6 +6485,7 @@
             let lastUiUpdate = 0;
             while (true) {
               const { done, value } = await reader.read();
+              resetReadTimer();
               if (done) break;
               if (value) {
                 receivedBytes += value.byteLength;
@@ -6517,6 +6530,7 @@
             try { URL.revokeObjectURL(blobUrl); } catch (e) {}
           }, 60000);
 
+          if (readInactivityTimer) clearTimeout(readInactivityTimer);
           const totalSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
           const avgMbps = ((receivedBytes / (1024 * 1024)) / totalSec).toFixed(1);
           showTransferProgress({
@@ -6533,11 +6547,12 @@
           if (onDone) onDone();
         })
         .catch((err) => {
+          if (readInactivityTimer) clearTimeout(readInactivityTimer);
           console.warn('[Download] Fetch stream fallback to direct link:', err);
           try {
             const a = document.createElement('a');
             a.style.display = 'none';
-            a.href = downloadUrl;
+            a.href = singleDownloadUrl;
             a.download = fileName;
             document.body.appendChild(a);
             a.click();
@@ -6545,7 +6560,7 @@
               if (a.parentNode) a.parentNode.removeChild(a);
             }, 1500);
           } catch (e2) {
-            window.location.assign(downloadUrl);
+            window.location.assign(singleDownloadUrl);
           }
           hideTransferProgress(3000);
           if (onDone) onDone();
@@ -6553,11 +6568,11 @@
       return;
     }
 
-    // Direct Browser Download Stream for huge files over HTTP (bypasses RAM limit for multi-GB files)
+    // Direct Browser Download Stream for huge files over HTTP (single TCP stream prevents Chrome parallel-Range stalls on 2.4GHz hotspots)
     try {
       const a = document.createElement('a');
       a.style.display = 'none';
-      a.href = downloadUrl;
+      a.href = singleDownloadUrl;
       a.download = fileName;
       document.body.appendChild(a);
       a.click();
@@ -6578,7 +6593,7 @@
       hideTransferProgress(8000);
       if (onDone) onDone();
     } catch (err) {
-      window.location.assign(downloadUrl);
+      window.location.assign(singleDownloadUrl);
       if (onDone) onDone();
     }
   }
