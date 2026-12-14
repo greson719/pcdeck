@@ -221,3 +221,10 @@ def test_audio_instant_start_and_transfer_fixes():
         java = fh.read()
     assert "public void setPairingToken(" in java
     assert "prebufferTarget = 4096" in java
+    assert "setFixedLengthStreamingMode(" in java
+
+    with open(os.path.join(ROOT, "server/main.py"), "r", encoding="utf-8") as fh:
+        srv = fh.read()
+    assert 'clean_origin in ("null", "file://")' in srv
+    assert "await asyncio.to_thread(streamer.grab_single_frame" in srv
+    assert "Starting Audio..." in js

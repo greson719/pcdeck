@@ -5972,6 +5972,9 @@
       ? `[${activeBatchTransfer.current}/${activeBatchTransfer.total}] ${filename}: ${loadedMB}/${totalMB} MB (${safePercent}%)${etaText}${queueNotice}`
       : `Uploading ${loadedMB} MB of ${totalMB} MB (${safePercent}%)${etaText}`;
 
+    if (typeof onNativePhoneUploadActivity === 'function') {
+      try { onNativePhoneUploadActivity(); } catch (_) {}
+    }
     showTransferProgress({
       badge: badgeText,
       badgeClass: 'badge-upload',
@@ -5983,6 +5986,7 @@
     });
   };
 
+  let onNativePhoneUploadActivity = null;
   let onPhoneUploadQueueDone = null;
 
   window.onPhoneUploadComplete = function(filename, verified = true) {
@@ -6086,7 +6090,8 @@
       let currentIndex = 0;
       let errorOccurred = false;
       const totalCount = paths.length;
-      const serverUrl = `http://${state.serverHost}:${state.serverPort}`;
+      const httpPort = (state.serverPort && String(state.serverPort) !== String(state.sslPort || '8443')) ? state.serverPort : '8000';
+      const serverUrl = `http://${state.serverHost}:${httpPort}`;
       const destDir = ''; // Strictly route all uploads to PCDeck_Transfers on PC
 
       activeBatchTransfer = {
@@ -6217,18 +6222,13 @@
             setTimeout(uploadNext, 200);
           };
 
-          const originalProgress = window.onPhoneUploadProgress;
-          window.onPhoneUploadProgress = function(percent, loaded, total, fname) {
+          onNativePhoneUploadActivity = () => {
             lastActivityTime = Date.now();
-            if (loaded > 0 || percent > 0) {
-              transferInitiated = true;
-                          }
-            if (typeof originalProgress === 'function') {
-              originalProgress(percent, loaded, total, fname);
-            }
+            transferInitiated = true;
           };
 
           onPhoneUploadQueueDone = (success) => {
+            onNativePhoneUploadActivity = null;
             onDoneOnce(success);
           };
 
@@ -6889,7 +6889,7 @@
       }
       if (httpRetryBtn) httpRetryBtn.style.display = isHttpsStream ? 'inline-flex' : 'none';
       if (fallbackBtn) fallbackBtn.style.display = 'inline-flex';
-    }, 6000);
+    }, (typeof streamUrl === 'string' && streamUrl.startsWith('https://')) ? 3500 : 6000);
   }
 
   function openMediaPlayer(filePath, fileName, fileExt) {
@@ -7859,9 +7859,8 @@
         const xhr = new XMLHttpRequest();
         activeUploadXhr = xhr; // expose for X button cancellation
         xhr.open('POST', uploadUrl, true);
+        // Use simple Content-Type only (filename & dest_dir are already in query params) so zero CORS OPTIONS preflight runs
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-        xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
-        xhr.setRequestHeader('X-Dest-Dir', encodeURIComponent(state.currentFsPath || ''));
         xhr.timeout = 0; // 0 = Infinite timeout for large multi-gigabyte files
 
         // Active Stall Watchdog: Detects stall during data transfer (30s inactivity)
@@ -9111,7 +9110,11 @@
 
   // Native Android & WebAudio Audio Level Callback (Mic-Style Single VU Meter)
   window.onNativeAudioVu = (pct) => {
-    if (!audioStreamActive) return;
+    if (!audioStreamActive && !audioConnecting) return;
+    if (audioConnecting) {
+      audioConnecting = false;
+      updateAudioUi(true);
+    }
     const level = Math.max(0, Math.min(100, pct || 0));
     const vuFill = document.getElementById('audio-vu-meter-fill');
     const vuDb = document.getElementById('audio-vu-meter-db');
@@ -9155,17 +9158,22 @@
     audioVisualizerAnimId = requestAnimationFrame(updateVisualizerLoop);
   }
 
-  function updateAudioUi(active) {
-    audioStreamActive = active;
+  function updateAudioUi(mode) {
+    const isConnecting = mode === 'connecting';
+    const isActive = mode === true;
+    audioStreamActive = isActive || isConnecting;
 
     if (el.btnToggleAudioStream) {
-      if (active) {
-        el.btnToggleAudioStream.classList.remove('btn-yellow', 'btn-lime');
+      el.btnToggleAudioStream.classList.remove('btn-yellow', 'btn-lime', 'btn-pink');
+      if (isConnecting) {
+        el.btnToggleAudioStream.classList.add('btn-yellow');
+        if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<span class="neo-spinner" style="width:16px;height:16px;border-width:2.5px;display:inline-block;"></span>';
+        if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Starting Audio...';
+      } else if (isActive) {
         el.btnToggleAudioStream.classList.add('btn-pink');
         if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
         if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Stop Audio';
       } else {
-        el.btnToggleAudioStream.classList.remove('btn-pink', 'btn-yellow');
         el.btnToggleAudioStream.classList.add('btn-lime');
         if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
         if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Listen to PC';
@@ -9174,15 +9182,20 @@
 
     const audioStatusBadge = document.getElementById('audio-stream-status-badge') || el.audioStatusPill;
     if (audioStatusBadge) {
-      audioStatusBadge.textContent = active ? 'LIVE' : 'STANDBY';
-      audioStatusBadge.className = active ? 'mini-status-chip online' : 'mini-status-chip offline';
+      if (isConnecting) {
+        audioStatusBadge.textContent = 'STARTING...';
+        audioStatusBadge.className = 'mini-status-chip';
+      } else {
+        audioStatusBadge.textContent = isActive ? 'LIVE' : 'STANDBY';
+        audioStatusBadge.className = isActive ? 'mini-status-chip online' : 'mini-status-chip offline';
+      }
     }
 
     const vuFill = document.getElementById('audio-vu-meter-fill');
     const vuDb = document.getElementById('audio-vu-meter-db');
-    if (!active) {
+    if (!isActive) {
       if (vuFill) vuFill.style.width = '0%';
-      if (vuDb) vuDb.textContent = '-inf dB';
+      if (vuDb) vuDb.textContent = isConnecting ? 'Buffering...' : '-inf dB';
       if (audioVisualizerAnimId) {
         cancelAnimationFrame(audioVisualizerAnimId);
         audioVisualizerAnimId = null;
@@ -9207,10 +9220,20 @@
     }
   }
 
+  let audioConnectTimer = null;
+
+  function _clearAudioConnectTimer() {
+    if (audioConnectTimer) {
+      clearTimeout(audioConnectTimer);
+      audioConnectTimer = null;
+    }
+  }
+
   async function startAudioStream() {
     if (!state.connected || !state.serverHost) {
       audioConnecting = false;
       audioStreamActive = false;
+      updateAudioUi(false);
       return;
     }
     // Keep audioCtx running during internal reset (never suspend right before resume!)
@@ -9218,8 +9241,19 @@
     const session = ++audioSessionId;
     userManuallyStoppedAudio = false;
     audioConnecting = true;
-    updateAudioUi(true);
-    if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Connecting...';
+    updateAudioUi('connecting');
+    _clearAudioConnectTimer();
+    audioConnectTimer = setTimeout(() => {
+      if (session === audioSessionId && audioConnecting && !userManuallyStoppedAudio) {
+        if (audioWs && audioWs.readyState === WebSocket.OPEN) {
+          audioConnecting = false;
+          updateAudioUi(true);
+        } else {
+          stopAudioStream(true);
+          showToast('PC audio stream timed out. Check connection.', 'warn');
+        }
+      }
+    }, 6500);
 
     // 1. Native Android Low-Latency Hardware Audio Engine (AudioRelay grade)
     if (window.AndroidApp && typeof window.AndroidApp.startNativeAudioStream === 'function') {
@@ -9227,10 +9261,13 @@
         const targetHost = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
         const ok = window.AndroidApp.startNativeAudioStream(targetHost, 8003);
         if (ok) {
-          audioStreamActive = true;
-          audioConnecting = false;
-          updateAudioUi(true);
-          showToast('PC Audio Active (Hardware Direct)', 'success');
+          setTimeout(() => {
+            if (session === audioSessionId && audioConnecting && !userManuallyStoppedAudio) {
+              audioConnecting = false;
+              updateAudioUi(true);
+              showToast('PC Audio Active (Hardware Direct)', 'success');
+            }
+          }, 320);
           return;
         }
       } catch (eNative) {
@@ -9288,15 +9325,20 @@
           return;
         }
         audioStreamActive = true;
-        audioConnecting = false;
-        updateAudioUi(true);
         if (audioCtx && audioCtx.state === 'suspended') {
           try { audioCtx.resume().catch(() => {}); } catch (e) {}
         }
+        setTimeout(() => {
+          if (session === audioSessionId && audioConnecting && !userManuallyStoppedAudio) {
+            _clearAudioConnectTimer();
+            audioConnecting = false;
+            updateAudioUi(true);
+          }
+        }, 250);
       };
 
       ws.onmessage = (event) => {
-        if (session !== audioSessionId || !audioStreamActive) return;
+        if (session !== audioSessionId || (!audioStreamActive && !audioConnecting)) return;
 
         if (typeof event.data === 'string') {
           if (event.data.startsWith('cfg,')) {
@@ -9315,6 +9357,11 @@
         }
 
         if (event.data instanceof ArrayBuffer) {
+          if (audioConnecting) {
+            _clearAudioConnectTimer();
+            audioConnecting = false;
+            updateAudioUi(true);
+          }
           if (audioCtx && audioCtx.state === 'suspended') {
             try { audioCtx.resume().catch(() => {}); } catch (e) {}
           }
@@ -9828,6 +9875,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
   }
 
   function stopAudioStream(notifyUi = true, suspendCtx = true) {
+    _clearAudioConnectTimer();
     audioSessionId++;
     audioStreamActive = false;
     audioConnecting = false;

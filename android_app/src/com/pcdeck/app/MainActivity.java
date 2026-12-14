@@ -2086,7 +2086,7 @@ public class MainActivity extends Activity {
                         conn.setDoInput(true);
                         conn.setInstanceFollowRedirects(false);
                         conn.setRequestMethod("POST");
-                        conn.setRequestProperty("Connection", "Keep-Alive");
+                        conn.setRequestProperty("Connection", "close");
                         conn.setRequestProperty("Accept-Encoding", "identity");
                         conn.setRequestProperty("Content-Type", "application/octet-stream");
                         conn.setRequestProperty("X-File-Name", java.net.URLEncoder.encode(finalFileName, charset));
@@ -2106,8 +2106,13 @@ public class MainActivity extends Activity {
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(30000); // 30s timeout preventing indefinite hangs
 
-                        // Use 128KB Chunked Streaming Mode for steady throughput without buffer bloat
-                        conn.setChunkedStreamingMode(131072);
+                        // Use exact Content-Length when known so server streams immediately with zero chunked-tail stalls
+                        long remainingUploadBytes = (finalTotalBytes > resumeOffset) ? (finalTotalBytes - resumeOffset) : -1;
+                        if (remainingUploadBytes > 0) {
+                            conn.setFixedLengthStreamingMode(remainingUploadBytes);
+                        } else {
+                            conn.setChunkedStreamingMode(131072);
+                        }
 
                         final long initOffset = resumeOffset;
                         runOnUiThread(new Runnable() {

@@ -925,7 +925,8 @@ class AndroidWebViewCorsMiddleware:
 
         headers = Headers(scope=scope)
         origin = headers.get("origin")
-        if origin and origin.strip().lower() == "null":
+        clean_origin = origin.strip().lower() if origin else ""
+        if clean_origin in ("null", "file://"):
             client = scope.get("client")
             client_ip = client[0] if client else ""
             if is_origin_allowed(headers, client_ip):
@@ -934,7 +935,7 @@ class AndroidWebViewCorsMiddleware:
                     res = Response(
                         status_code=200,
                         headers={
-                            "Access-Control-Allow-Origin": "null",
+                            "Access-Control-Allow-Origin": origin.strip(),
                             "Access-Control-Allow-Credentials": "true",
                             "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS, HEAD",
                             "Access-Control-Allow-Headers": headers.get("access-control-request-headers", "*") or "*",
@@ -947,7 +948,7 @@ class AndroidWebViewCorsMiddleware:
                 async def custom_send(message):
                     if message["type"] == "http.response.start":
                         m_headers = list(message.get("headers", []))
-                        m_headers.append((b"access-control-allow-origin", b"null"))
+                        m_headers.append((b"access-control-allow-origin", origin.strip().encode("latin1")))
                         m_headers.append((b"access-control-allow-credentials", b"true"))
                         m_headers.append((b"vary", b"Origin"))
                         message["headers"] = m_headers
@@ -3881,14 +3882,13 @@ async def websocket_screen_endpoint(websocket: WebSocket):
     except Exception:
         pass
 
-    # Capture a fresh frame on connect so resumed/reconnected clients never flash a stale frame
-    initial_jpeg = b""
-    try:
-        initial_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
-    except Exception:
-        pass
+    # Capture a fresh frame off the asyncio event loop so connect never stalls other HTTP/WS clients
+    initial_jpeg, _ = streamer.get_latest_frame()
     if not initial_jpeg:
-        initial_jpeg, _ = streamer.get_latest_frame()
+        try:
+            initial_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
+        except Exception:
+            initial_jpeg = b""
     if initial_jpeg:
         await safe_send_bytes(initial_jpeg)
 
@@ -3943,7 +3943,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
 
                 if not jpeg and not client_has_acked_frame:
                     try:
-                        jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
+                        jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
                     except Exception:
                         pass
 
@@ -3991,8 +3991,9 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                         except asyncio.TimeoutError:
                             pass
                         if wifi_latency_manager and wifi_latency_manager.is_transport_congested(websocket, max_buffered_bytes=max_buf):
-                            # Still congested -> drop frame to prevent bufferbloat
-                            await asyncio.sleep(0.003)
+                            # Still congested -> keep frame_event ready so newest frame sends immediately once buffer drains
+                            frame_event.set()
+                            await asyncio.sleep(0.005)
                             continue
 
                     in_flight_count += 1
@@ -4044,13 +4045,12 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     streamer.resume_consumer(client_key)
                     if wifi_latency_manager:
                         wifi_latency_manager.acquire_streaming_mode(ws_client_id)
-                    f_jpeg = b""
-                    try:
-                        f_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
-                    except Exception:
-                        pass
+                    f_jpeg, _ = streamer.get_latest_frame()
                     if not f_jpeg:
-                        f_jpeg, _ = streamer.get_latest_frame()
+                        try:
+                            f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
+                        except Exception:
+                            pass
                     if f_jpeg:
                         await safe_send_bytes(f_jpeg)
                 elif data == "pause":
@@ -4067,13 +4067,12 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     if wifi_latency_manager:
                         wifi_latency_manager.acquire_streaming_mode(ws_client_id)
                     client_ready_event.set()
-                    f_jpeg = b""
-                    try:
-                        f_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
-                    except Exception:
-                        pass
+                    f_jpeg, _ = streamer.get_latest_frame()
                     if not f_jpeg:
-                        f_jpeg, _ = streamer.get_latest_frame()
+                        try:
+                            f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
+                        except Exception:
+                            pass
                     if f_jpeg:
                         await safe_send_bytes(f_jpeg)
                     print("[ScreenStreamer] Client focused screen tab -> Screen stream RESUMED", flush=True)
@@ -4121,7 +4120,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                                 controller.set_active_monitor_bounds(new_mon["left"], new_mon["top"], new_mon["width"], new_mon["height"])
                             await safe_send_text(f"monitors,{count},{streamer._monitor_idx}")
                             try:
-                                f_jpeg, _, _ = streamer.grab_single_frame(quality=streamer.quality, scale=streamer.scale)
+                                f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
                                 if f_jpeg:
                                     await safe_send_bytes(f_jpeg)
                             except Exception:
