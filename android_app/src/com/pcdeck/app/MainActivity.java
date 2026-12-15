@@ -2418,7 +2418,15 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean isPlayStoreBuild() {
+            return BuildFlavor.IS_PLAY_STORE_BUILD;
+        }
+
+        @JavascriptInterface
         public void openUrl(final String url) {
+            if (BuildFlavor.IS_PLAY_STORE_BUILD && url != null && url.contains("dodopayments.com")) {
+                return;
+            }
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {

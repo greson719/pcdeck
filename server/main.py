@@ -668,6 +668,8 @@ _PROTECTED_API_PREFIXES = (
     "/api/info",
     "/api/desktop/",
     "/api/open_store_review",
+    "/api/pro/",
+    "/api/macros",
 )
 
 
@@ -1570,6 +1572,311 @@ async def get_qr():
     return Response(content=img_bytes, media_type="image/png")
 
 
+FREE_TRANSFER_BYTES_PER_SEC = 10 * 1024 * 1024
+PRO_FUNNEL_FILE = os.path.join(SECURITY_DIR, "pro_funnel.json")
+CUSTOM_MACROS_FILE = os.path.join(SECURITY_DIR, "custom_macros.json")
+_funnel_lock = threading.Lock()
+_macros_lock = threading.Lock()
+
+_ALLOWED_FUNNEL_EVENTS = frozenset({
+    "modal_open",
+    "preview_start",
+    "aero_preview",
+    "checkout_click",
+    "activate_attempt",
+    "activate_success",
+    "macro_gate_hit",
+    "transfer_cta_click",
+})
+_ALLOWED_FUNNEL_SOURCES = frozenset({
+    "fps",
+    "webcam",
+    "transfer",
+    "customize",
+    "shortcuts",
+    "settings",
+    "header",
+    "preview_bar",
+    "unknown",
+})
+_ALLOWED_MACRO_COLORS = frozenset({"cyan", "lime", "amber", "violet", "rose", "slate"})
+_ALLOWED_MEDIA_ACTIONS = frozenset({"play_pause", "next", "prev", "vol_up", "vol_down", "mute"})
+_KEY_TOKEN_RE = re.compile(r"^[a-z0-9_+\-]{1,20}$")
+_MACRO_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,40}$")
+
+DEFAULT_PRO_MACROS = [
+    {
+        "id": "preset_run_dialog",
+        "label": "Run Dialog",
+        "subtitle": "Win+R",
+        "color": "cyan",
+        "steps": [{"type": "hotkey", "keys": "win+r"}],
+    },
+    {
+        "id": "preset_pc_settings",
+        "label": "PC Settings",
+        "subtitle": "Win+I",
+        "color": "violet",
+        "steps": [{"type": "hotkey", "keys": "win+i"}],
+    },
+    {
+        "id": "preset_mute_audio",
+        "label": "Mute / Unmute",
+        "subtitle": "MEDIA: MUTE",
+        "color": "amber",
+        "steps": [{"type": "media", "action": "mute"}],
+    },
+]
+
+
+class _ByteRateLimiter:
+    """Wall-clock byte pacer enforcing 10 MB/s on Free transfers while leaving Pro uncapped."""
+
+    def __init__(self, bytes_per_sec: int = FREE_TRANSFER_BYTES_PER_SEC):
+        self.bytes_per_sec = max(1, int(bytes_per_sec))
+        self.start = time.monotonic()
+        self.transferred = 0
+
+    async def pace(self, n_bytes: int):
+        if n_bytes <= 0 or is_pro_client():
+            return
+        self.transferred += n_bytes
+        expected_elapsed = self.transferred / float(self.bytes_per_sec)
+        actual_elapsed = time.monotonic() - self.start
+        delay = expected_elapsed - actual_elapsed
+        if delay > 0.002:
+            await asyncio.sleep(min(delay, 0.5))
+
+
+def _atomic_write_json(path: str, payload: Any):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    os.replace(tmp_path, path)
+
+
+def load_pro_funnel_summary() -> Dict[str, Any]:
+    with _funnel_lock:
+        try:
+            if os.path.exists(PRO_FUNNEL_FILE):
+                with open(PRO_FUNNEL_FILE, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                    if isinstance(data, dict):
+                        return {
+                            "events": dict(data.get("events") or {}),
+                            "sources": dict(data.get("sources") or {}),
+                            "by_pair": dict(data.get("by_pair") or {}),
+                            "last_event_at": data.get("last_event_at") or "",
+                        }
+        except Exception:
+            pass
+    return {"events": {}, "sources": {}, "by_pair": {}, "last_event_at": ""}
+
+
+def record_pro_funnel_event(event: str, source: str = "unknown") -> Dict[str, Any]:
+    clean_event = (event or "").strip().lower()
+    if clean_event not in _ALLOWED_FUNNEL_EVENTS:
+        clean_event = "modal_open"
+    clean_source = (source or "unknown").strip().lower()
+    if clean_source not in _ALLOWED_FUNNEL_SOURCES:
+        clean_source = "unknown"
+
+    with _funnel_lock:
+        data = {"events": {}, "sources": {}, "by_pair": {}, "last_event_at": ""}
+        try:
+            if os.path.exists(PRO_FUNNEL_FILE):
+                with open(PRO_FUNNEL_FILE, "r", encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                    if isinstance(loaded, dict):
+                        data["events"] = dict(loaded.get("events") or {})
+                        data["sources"] = dict(loaded.get("sources") or {})
+                        data["by_pair"] = dict(loaded.get("by_pair") or {})
+        except Exception:
+            pass
+        data["events"][clean_event] = int(data["events"].get(clean_event, 0)) + 1
+        data["sources"][clean_source] = int(data["sources"].get(clean_source, 0)) + 1
+        pair_key = f"{clean_event}:{clean_source}"
+        data["by_pair"][pair_key] = int(data["by_pair"].get(pair_key, 0)) + 1
+        data["last_event_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        try:
+            _atomic_write_json(PRO_FUNNEL_FILE, data)
+        except Exception:
+            pass
+        return data
+
+
+def _validate_macro_steps(raw_steps: Any) -> Optional[list]:
+    if not isinstance(raw_steps, list) or not (1 <= len(raw_steps) <= 12):
+        return None
+    clean_steps = []
+    for st in raw_steps:
+        if not isinstance(st, dict):
+            return None
+        stype = str(st.get("type") or "").strip().lower()
+        if stype == "hotkey":
+            keys = str(st.get("keys") or "").strip().lower()
+            parts = [p.strip() for p in keys.split("+") if p.strip()]
+            if not (1 <= len(parts) <= 5) or not all(_KEY_TOKEN_RE.match(p) for p in parts):
+                return None
+            clean_steps.append({"type": "hotkey", "keys": "+".join(parts)})
+        elif stype == "media":
+            action = str(st.get("action") or "").strip().lower()
+            if action not in _ALLOWED_MEDIA_ACTIONS:
+                return None
+            clean_steps.append({"type": "media", "action": action})
+        elif stype == "text":
+            txt = str(st.get("text") or "")
+            if not txt or len(txt) > 200:
+                return None
+            clean_steps.append({"type": "text", "text": txt})
+        elif stype == "delay":
+            try:
+                ms = int(st.get("ms") or 0)
+            except (TypeError, ValueError):
+                return None
+            clean_steps.append({"type": "delay", "ms": max(20, min(2000, ms))})
+        else:
+            return None
+    return clean_steps
+
+
+def _validate_macro_item(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    mid = str(raw.get("id") or "").strip()
+    if not _MACRO_ID_RE.match(mid):
+        return None
+    label = str(raw.get("label") or "").strip()
+    if not (1 <= len(label) <= 32):
+        return None
+    subtitle = str(raw.get("subtitle") or "").strip()[:36]
+    color = str(raw.get("color") or "cyan").strip().lower()
+    if color not in _ALLOWED_MACRO_COLORS:
+        color = "cyan"
+    steps = _validate_macro_steps(raw.get("steps"))
+    if not steps:
+        return None
+    if not subtitle:
+        first = steps[0]
+        if first["type"] == "hotkey":
+            subtitle = first["keys"].upper()
+        elif first["type"] == "media":
+            subtitle = f"MEDIA: {first['action'].upper()}"
+        elif first["type"] == "text":
+            subtitle = first["text"][:20]
+        else:
+            subtitle = f"{len(steps)} steps"
+    return {
+        "id": mid,
+        "label": label,
+        "subtitle": subtitle,
+        "color": color,
+        "steps": steps,
+    }
+
+
+def load_custom_macros() -> list:
+    with _macros_lock:
+        try:
+            if os.path.exists(CUSTOM_MACROS_FILE):
+                with open(CUSTOM_MACROS_FILE, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                    if isinstance(raw, list):
+                        valid = [m for m in (_validate_macro_item(x) for x in raw[:24]) if m is not None]
+                        return valid
+        except Exception:
+            pass
+    return [dict(m) for m in DEFAULT_PRO_MACROS]
+
+
+def save_custom_macros(macros: list) -> list:
+    if not isinstance(macros, list):
+        raise ValueError("macros must be a list")
+    cleaned = []
+    seen_ids = set()
+    for item in macros[:24]:
+        v = _validate_macro_item(item)
+        if v and v["id"] not in seen_ids:
+            seen_ids.add(v["id"])
+            cleaned.append(v)
+    with _macros_lock:
+        _atomic_write_json(CUSTOM_MACROS_FILE, cleaned)
+    return cleaned
+
+
+def _execute_macro_steps_sync(steps: list):
+    for step in steps:
+        stype = step.get("type")
+        if stype == "hotkey":
+            controller.hotkey(step["keys"].split("+"))
+        elif stype == "media":
+            controller.media(step["action"])
+        elif stype == "text":
+            controller.type_text(step["text"])
+        elif stype == "delay":
+            time.sleep(max(0.02, min(2.0, step["ms"] / 1000.0)))
+
+
+@app.get("/api/pro/funnel")
+async def get_pro_funnel():
+    summary = load_pro_funnel_summary()
+    events = summary.get("events", {})
+    opens = int(events.get("modal_open", 0))
+    clicks = int(events.get("checkout_click", 0))
+    return {
+        "status": "ok",
+        "pro_active": is_pro_client(),
+        "summary": summary,
+        "checkout_click_rate": round((clicks / opens), 4) if opens > 0 else 0.0,
+    }
+
+
+@app.post("/api/pro/funnel")
+async def post_pro_funnel(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON body"})
+    summary = record_pro_funnel_event(
+        event=str(body.get("event") or "modal_open"),
+        source=str(body.get("source") or "unknown"),
+    )
+    return {"status": "ok", "summary": summary}
+
+
+@app.get("/api/macros")
+async def get_custom_macros():
+    return {
+        "status": "ok",
+        "pro_active": is_pro_client(),
+        "macros": load_custom_macros(),
+    }
+
+
+@app.post("/api/macros")
+async def post_custom_macros(request: Request):
+    if not is_pro_client():
+        record_pro_funnel_event("macro_gate_hit", "shortcuts")
+        return JSONResponse(
+            status_code=403,
+            content={"error": "PCDeck Pro required to customize macro deck", "pro_required": True},
+        )
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON payload"})
+    raw_macros = body.get("macros") if isinstance(body, dict) else body
+    if not isinstance(raw_macros, list):
+        return JSONResponse(status_code=400, content={"error": "Expected macros array"})
+    saved = save_custom_macros(raw_macros)
+    if active_connections:
+        _broadcast_text_cross_loop(active_connections, "macros_updated")
+    return {"status": "ok", "macros": saved}
+
+
 @app.get("/api/screen/shot.jpg")
 async def get_screenshot(q: int = 50, scale: float = 0.75):
     """Single screen snapshot endpoint."""
@@ -1728,6 +2035,7 @@ async def upload_file_stream(
 
     try:
         total_written = 0
+        free_limiter = _ByteRateLimiter(FREE_TRANSFER_BYTES_PER_SEC)
 
         def _write_bytes(f_obj, data):
             f_obj.write(data)
@@ -1737,6 +2045,7 @@ async def upload_file_stream(
             if chunk:
                 buf.extend(chunk)
                 total_written += len(chunk)
+                await free_limiter.pace(len(chunk))
                 if len(buf) >= 524288:  # 512KB batch write
                     await asyncio.to_thread(_write_bytes, f, bytes(buf))
                     buf.clear()
@@ -1962,6 +2271,7 @@ async def _stream_file_slice(
     if remaining == 0:
         return
     pacer = _get_ip_tx_pacer(client_ip)
+    free_limiter = _ByteRateLimiter(FREE_TRANSFER_BYTES_PER_SEC)
     pacer.active += 1
     chunk_idx = 0
     try:
@@ -2016,6 +2326,7 @@ async def _stream_file_slice(
                 t_send_start = time.monotonic()
                 yield buf
                 send_elapsed = time.monotonic() - t_send_start
+                await free_limiter.pace(len(buf))
                 if not pacer.is_local and send_elapsed > 0.030:
                     now_post = time.monotonic()
                     pacer.backoff_until = now_post + 2.5
@@ -3891,6 +4202,33 @@ async def websocket_endpoint(websocket: WebSocket):
                 camera_streamer.set_flip_horizontal(val)
             elif data == "open_store_review" or data.startswith("open_store_review,"):
                 trigger_store_review_safely()
+                continue
+            elif data.startswith("macro,"):
+                if not is_pro_client():
+                    record_pro_funnel_event("macro_gate_hit", "shortcuts")
+                    await websocket.send_text("pro_required,shortcuts")
+                    continue
+                payload_str = data.split(",", 1)[1].strip()
+                steps = None
+                if _MACRO_ID_RE.match(payload_str):
+                    for m in load_custom_macros():
+                        if m["id"] == payload_str:
+                            steps = m["steps"]
+                            break
+                else:
+                    try:
+                        parsed_macro = json.loads(payload_str)
+                        steps = _validate_macro_steps(parsed_macro if isinstance(parsed_macro, list) else parsed_macro.get("steps"))
+                    except Exception:
+                        steps = None
+                if steps:
+                    threading.Thread(
+                        target=_execute_macro_steps_sync,
+                        args=(steps,),
+                        daemon=True,
+                        name="PCDeck-MacroExec",
+                    ).start()
+                    await websocket.send_text("macro_ack,1")
                 continue
             else:
                 try:

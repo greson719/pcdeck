@@ -2769,10 +2769,10 @@ header.top-nav.hidden-bar {
 .transfer-track,
 .upload-track {
   width: 100%;
-  height: 4px;
-  background: var(--bg-surface-elevated);
+  height: 6px;
+  background: rgba(148, 163, 184, 0.2);
   border: none;
-  border-radius: 2px;
+  border-radius: 999px;
   overflow: hidden;
   position: relative;
 }
@@ -2780,13 +2780,23 @@ header.top-nav.hidden-bar {
 .transfer-bar,
 .upload-bar {
   height: 100%;
-  background: #ffffff;
-  border-radius: 2px;
-  transition: width 0.1s linear;
+  background: linear-gradient(90deg, #10b981 0%, #34d399 100%);
+  border-radius: 999px;
+  transition: width 0.12s linear;
 }
 
 .transfer-bar.downloading {
-  background: #ffffff;
+  background: linear-gradient(90deg, #06b6d4 0%, #10b981 100%);
+}
+
+@keyframes transfer-indeterminate-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(320%); }
+}
+
+.transfer-bar.indeterminate {
+  width: 34% !important;
+  animation: transfer-indeterminate-slide 1.15s ease-in-out infinite;
 }
 
 .transfer-footer-row {
@@ -15252,4 +15262,166 @@ body[data-theme="aero"] #modal-browser-ssl-guide #ssl-modal-reassurance {
     min-height: 0 !important;
     margin-bottom: 0 !important;
   }
+}
+
+/* Inline Transfer Speed Pro CTA & Custom Macro Deck */
+.transfer-upgrade-btn {
+  background: rgba(234, 179, 8, 0.14);
+  color: #facc15;
+  border: 1px solid rgba(234, 179, 8, 0.45);
+  border-radius: 6px;
+}
+.transfer-upgrade-btn:hover {
+  background: rgba(234, 179, 8, 0.24);
+}
+.custom-macros-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.custom-macro-tile {
+  position: relative;
+  justify-content: space-between;
+  border-left-width: 3px;
+  touch-action: manipulation;
+}
+.custom-macro-tile.macro-fired {
+  transform: scale(0.97);
+  border-color: var(--brand-emerald, #10b981);
+  background: var(--brand-emerald-tint, rgba(16, 185, 129, 0.14));
+}
+.custom-macro-tile.macro-color-cyan { border-left-color: #06b6d4; }
+.custom-macro-tile.macro-color-lime { border-left-color: #10b981; }
+.custom-macro-tile.macro-color-amber { border-left-color: #f59e0b; }
+.custom-macro-tile.macro-color-violet { border-left-color: #8b5cf6; }
+.custom-macro-tile.macro-color-rose { border-left-color: #f43f5e; }
+.custom-macro-tile.macro-color-slate { border-left-color: #64748b; }
+.custom-macro-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.custom-macro-edit-btn {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 1px solid var(--neo-border);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.custom-macro-edit-btn:hover {
+  color: var(--text-main);
+  background: var(--surface-chip);
+}
+.macro-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.macro-field-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-top: 2px;
+}
+.macro-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.macro-key-chip {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--neo-border);
+  background: var(--bg-surface-elevated);
+  color: var(--text-main);
+  cursor: pointer;
+}
+.macro-key-chip:hover {
+  border-color: var(--brand-emerald, #10b981);
+}
+.macro-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Keys Tab Simple Star-to-Top Card Pinning & Clean Pill Separation */
+#tab-keyboard .card-header-clean {
+  gap: 10px;
+}
+#tab-keyboard .card-title-wrap {
+  min-width: 0;
+  gap: 8px;
+}
+.keys-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.keys-star-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--neo-border);
+  background: var(--bg-surface-elevated);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.1s ease, border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.keys-star-btn:hover {
+  color: #facc15;
+  border-color: rgba(250, 204, 21, 0.55);
+}
+.keys-star-btn.starred {
+  color: #facc15;
+  background: rgba(250, 204, 21, 0.14);
+  border-color: rgba(250, 204, 21, 0.6);
+}
+.keys-star-btn:active {
+  transform: scale(0.92);
+}
+[data-keys-card].keys-card-starred {
+  border-color: rgba(250, 204, 21, 0.42);
+}
+
+/* File Transfer Close (X) Button Centering & Icon Sizing */
+.transfer-close-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 24px !important;
+  height: 24px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  line-height: 1 !important;
+  border-radius: 6px !important;
+  flex-shrink: 0;
+}
+.transfer-close-btn .deck-icon,
+.transfer-close-btn svg {
+  width: 13px !important;
+  height: 13px !important;
+  display: block !important;
+  margin: 0 !important;
+  flex-shrink: 0;
 }

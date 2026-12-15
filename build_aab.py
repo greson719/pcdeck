@@ -70,10 +70,32 @@ def run_cmd(cmd, check=True, cwd=None):
         sys.exit(1)
     return res
 
+def _set_play_flavor(is_play: bool):
+    flavor_path = os.path.join(ROOT, "android_app", "src", "com", "pcdeck", "app", "BuildFlavor.java")
+    flag = "true" if is_play else "false"
+    with open(flavor_path, "w", encoding="utf-8") as fh:
+        fh.write(
+            "package com.pcdeck.app;\n\n"
+            "final class BuildFlavor {\n"
+            f"    static final boolean IS_PLAY_STORE_BUILD = {flag};\n"
+            "    private BuildFlavor() {}\n"
+            "}\n"
+        )
+
+
 def main():
     print("=" * 60)
     print("      [+] BUILDING SIGNED PLAY STORE APP BUNDLE (.AAB)")
     print("=" * 60)
+
+    _set_play_flavor(True)
+    try:
+        _build_aab_inner()
+    finally:
+        _set_play_flavor(False)
+
+
+def _build_aab_inner():
 
     sync_assets()
     ensure_bundletool()

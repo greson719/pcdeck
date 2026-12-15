@@ -357,7 +357,7 @@ def open_url_in_browser(url: str):
     return False
 
 
-DODO_CHECKOUT_URL = "https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&redirect_url=https://getpcdeck.com&singlePage=true&showDiscounts=false"
+DODO_CHECKOUT_URL = "https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&redirect_url=https://getpcdeck.com/thank-you/&singlePage=true&showDiscounts=false"
 
 
 def load_app_settings() -> dict:

@@ -12,13 +12,13 @@
   <meta name="theme-color" content="#09090b">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="PCDeck_Master_Logo.png">
-  <link rel="preload" href="style.css?v=2.8.1" as="style">
-  <link rel="preload" href="app.js?v=2.8.1.2" as="script">
-  <link rel="stylesheet" href="style.css?v=2.8.1">
+  <link rel="preload" href="style.css?v=2.8.1.8" as="style">
+  <link rel="preload" href="app.js?v=2.8.1.8" as="script">
+  <link rel="stylesheet" href="style.css?v=2.8.1.8">
   <script>
     window.switchTabNav = window.switchTabNav || function (_el, targetId) { window._queuedTabNav = targetId; };
   </script>
-  <script src="app.js?v=2.8.1.2" defer></script>
+  <script src="app.js?v=2.8.1.8" defer></script>
 </head>
 <body class="on-screen-tab">
   <!-- ==========================================================================
@@ -1457,7 +1457,7 @@
     <section id="tab-keyboard" class="tab-view">
       <div class="scroll-container">
         <!-- Live PC Typing Mode -->
-        <div class="neo-card card-full-span">
+        <div class="neo-card card-full-span" data-keys-card="live-typing">
           <div class="card-header-clean">
             <div class="card-title-wrap">
               <span class="card-dot dot-lime"></span>
@@ -1518,7 +1518,7 @@
         </div>
 
         <!-- Numeric Keypad -->
-        <div class="neo-card">
+        <div class="neo-card" data-keys-card="numpad">
           <div class="card-header-clean">
             <div class="card-title-wrap">
               <span class="card-dot dot-cyan"></span>
@@ -1593,7 +1593,7 @@
         </div>
 
         <!-- Navigation & D-Pad -->
-        <div class="neo-card">
+        <div class="neo-card" data-keys-card="navigation">
           <div class="card-header-clean">
             <div class="card-title-wrap">
               <span class="card-dot dot-yellow"></span>
@@ -1657,7 +1657,7 @@
         </div>
 
         <!-- Essential Modifier Keys & System Hotkeys -->
-        <div class="neo-card">
+        <div class="neo-card" data-keys-card="modifiers">
           <div class="card-header-clean">
             <div class="card-title-wrap">
               <span class="card-dot dot-pink"></span>
@@ -1684,7 +1684,7 @@
         </div>
 
         <!-- Clipboard & Editing Hotkeys -->
-        <div class="neo-card">
+        <div class="neo-card" data-keys-card="clipboard">
           <div class="card-header-clean">
             <div class="card-title-wrap">
               <span class="card-dot dot-cyan"></span>
@@ -1705,7 +1705,7 @@
         </div>
 
         <!-- Function Keys Bar (F1 - F12) -->
-        <div class="neo-card card-full-span">
+        <div class="neo-card card-full-span" data-keys-card="fkeys">
                     <div class="card-header-clean">
             <div class="card-title-wrap">
               <span class="card-dot dot-yellow"></span>
@@ -1736,8 +1736,95 @@
           </div>
         </div>
 
+        <!-- ================= WINDOWS SHORTCUTS CARD ================= -->
+        <div class="neo-card card-full-span" data-keys-card="win-shortcuts">
+          <div class="card-header-clean">
+            <div class="card-title-wrap">
+              <span class="card-dot dot-cyan"></span>
+              <span class="card-title-text">Windows Shortcuts</span>
+            </div>
+            <span class="mini-status-chip">SYSTEM</span>
+          </div>
+          <div class="shortcuts-deck">
+            <div class="shortcut-tile" data-hotkey="win+d">
+              <span class="tile-emoji">
+                <svg class="deck-icon" width="24" height="24"><use href="#icon-show-desktop"/></svg>
+              </span>
+              <div>
+                <div class="tile-name">Show Desktop</div>
+                <div class="tile-code">Win + D</div>
+              </div>
+            </div>
+
+            <div class="shortcut-tile" data-hotkey="alt+tab">
+              <span class="tile-emoji">
+                <svg class="deck-icon" width="24" height="24"><use href="#icon-switch-app"/></svg>
+              </span>
+              <div>
+                <div class="tile-name">Switch App</div>
+                <div class="tile-code">Alt + Tab</div>
+              </div>
+            </div>
+
+            <div class="shortcut-tile" data-hotkey="win+shift+s">
+              <span class="tile-emoji">
+                <svg class="deck-icon" width="24" height="24"><use href="#icon-screenshot"/></svg>
+              </span>
+              <div>
+                <div class="tile-name">Screenshot</div>
+                <div class="tile-code">Win + Shift + S</div>
+              </div>
+            </div>
+
+            <div class="shortcut-tile" data-hotkey="ctrl+shift+esc">
+              <span class="tile-emoji">
+                <svg class="deck-icon" width="24" height="24"><use href="#icon-task-manager"/></svg>
+              </span>
+              <div>
+                <div class="tile-name">Task Manager</div>
+                <div class="tile-code">Ctrl+Shift+Esc</div>
+              </div>
+            </div>
+
+            <div class="shortcut-tile" data-hotkey="win+e">
+              <span class="tile-emoji">
+                <svg class="deck-icon" width="24" height="24"><use href="#icon-folder"/></svg>
+              </span>
+              <div>
+                <div class="tile-name">File Explorer</div>
+                <div class="tile-code">Win + E</div>
+              </div>
+            </div>
+
+            <div class="shortcut-tile" data-hotkey="alt+f4">
+              <span class="tile-emoji">
+                <svg class="deck-icon" width="24" height="24"><use href="#icon-close-window"/></svg>
+              </span>
+              <div>
+                <div class="tile-name">Close Window</div>
+                <div class="tile-code">Alt + F4</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================= CUSTOM MACRO DECK CARD (PRO) ================= -->
+        <div id="custom-macros-card" class="neo-card card-full-span" data-keys-card="custom-macros">
+          <div class="card-header-clean">
+            <div class="card-title-wrap">
+              <span class="card-dot dot-lime"></span>
+              <span class="card-title-text">Custom Macro Deck</span>
+              <span class="pro-row-tag" id="custom-macros-pro-tag">PRO</span>
+            </div>
+            <div class="custom-macros-header-actions">
+              <button type="button" id="btn-add-custom-macro" class="neo-btn btn-lime" style="height: 28px; font-size: 0.7rem; padding: 2px 10px; font-weight: 800;">+ Add Macro</button>
+            </div>
+          </div>
+          <div id="custom-macros-deck" class="shortcuts-deck"></div>
+        </div>
+
         <!-- System Power & Session Controls -->
-        <div class="neo-card card-full-span">
+        <div class="neo-card card-full-span" data-keys-card="system-power">
           <div class="card-header-clean">
             <div class="card-title-wrap">
               <span class="card-dot" style="background: #ef4444;"></span>
@@ -1891,8 +1978,8 @@
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
               <span class="transfer-percent">0%</span>
-              <button class="neo-icon-btn transfer-close-btn" style="width: 22px; height: 22px; font-size: 0.7rem; border-radius: 4px; padding: 0;" title="Dismiss">
-                <svg class="deck-icon" width="12" height="12"><use href="#icon-close"/></svg>
+              <button type="button" class="neo-icon-btn transfer-close-btn" title="Dismiss" aria-label="Dismiss transfer">
+                <svg class="deck-icon" width="13" height="13"><use href="#icon-close"/></svg>
               </button>
             </div>
           </div>
@@ -1901,8 +1988,11 @@
           </div>
           <div class="transfer-footer-row">
             <span class="transfer-status">Preparing transfer...</span>
-            <div style="display: flex; align-items: center; gap: 6px;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
               <span class="transfer-speed">-- MB/s</span>
+              <button class="neo-btn transfer-upgrade-btn" data-transfer-action="go-uncapped" style="display: none; height: 26px; font-size: 0.65rem; padding: 2px 8px; font-weight: 800;" title="Free transfers cap at 10 MB/s — Unlock Uncapped Wi-Fi">
+                <span>10 MB/s Cap · Go Uncapped</span>
+              </button>
               <button id="btn-transfer-open-phone" class="neo-btn btn-lime" data-transfer-action="open-phone" style="display: none; height: 26px; font-size: 0.65rem; padding: 2px 8px; font-weight: 800;" title="Open in Phone File Manager">
                 <svg class="deck-icon" width="12" height="12"><use href="#icon-phone"/></svg>
                 <span>SHOW IN PHONE FILES</span>
@@ -2053,8 +2143,8 @@
             </div>
             <div style="display: flex; align-items: center; gap: 8px;">
               <span class="transfer-percent">0%</span>
-              <button class="neo-icon-btn transfer-close-btn" style="width: 22px; height: 22px; font-size: 0.7rem; border-radius: 4px; padding: 0;" title="Dismiss">
-                <svg class="deck-icon" width="12" height="12"><use href="#icon-close"/></svg>
+              <button type="button" class="neo-icon-btn transfer-close-btn" title="Dismiss" aria-label="Dismiss transfer">
+                <svg class="deck-icon" width="13" height="13"><use href="#icon-close"/></svg>
               </button>
             </div>
           </div>
@@ -2063,8 +2153,11 @@
           </div>
           <div class="transfer-footer-row">
             <span class="transfer-status">Uploading to PC...</span>
-            <div style="display: flex; align-items: center; gap: 6px;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
               <span class="transfer-speed">-- MB/s</span>
+              <button class="neo-btn transfer-upgrade-btn" data-transfer-action="go-uncapped" style="display: none; height: 26px; font-size: 0.65rem; padding: 2px 8px; font-weight: 800;" title="Free transfers cap at 10 MB/s — Unlock Uncapped Wi-Fi">
+                <span>10 MB/s Cap · Go Uncapped</span>
+              </button>
               <button class="neo-btn btn-lime" data-transfer-action="open-phone" style="display: none; height: 26px; font-size: 0.65rem; padding: 2px 8px; font-weight: 800;" title="Open in Phone File Manager">
                 <svg class="deck-icon" width="12" height="12"><use href="#icon-phone"/></svg>
                 <span>SHOW IN PHONE FILES</span>
@@ -2296,78 +2389,6 @@
               <svg class="deck-icon" width="18" height="18"><use href="#icon-vol-up"/></svg>
               <span>Vol +</span>
             </button>
-          </div>
-        </div>
-
-        <!-- ================= WINDOWS SHORTCUTS CARD ================= -->
-        <div class="neo-card card-full-span">
-          <div class="card-header-clean">
-            <div class="card-title-wrap">
-              <span class="card-dot dot-cyan"></span>
-              <span class="card-title-text">Windows Shortcuts</span>
-            </div>
-            <span class="mini-status-chip">SYSTEM</span>
-          </div>
-          <div class="shortcuts-deck">
-            <div class="shortcut-tile" data-hotkey="win+d">
-              <span class="tile-emoji">
-                <svg class="deck-icon" width="24" height="24"><use href="#icon-show-desktop"/></svg>
-              </span>
-              <div>
-                <div class="tile-name">Show Desktop</div>
-                <div class="tile-code">Win + D</div>
-              </div>
-            </div>
-
-            <div class="shortcut-tile" data-hotkey="alt+tab">
-              <span class="tile-emoji">
-                <svg class="deck-icon" width="24" height="24"><use href="#icon-switch-app"/></svg>
-              </span>
-              <div>
-                <div class="tile-name">Switch App</div>
-                <div class="tile-code">Alt + Tab</div>
-              </div>
-            </div>
-
-            <div class="shortcut-tile" data-hotkey="win+shift+s">
-              <span class="tile-emoji">
-                <svg class="deck-icon" width="24" height="24"><use href="#icon-screenshot"/></svg>
-              </span>
-              <div>
-                <div class="tile-name">Screenshot</div>
-                <div class="tile-code">Win + Shift + S</div>
-              </div>
-            </div>
-
-            <div class="shortcut-tile" data-hotkey="ctrl+shift+esc">
-              <span class="tile-emoji">
-                <svg class="deck-icon" width="24" height="24"><use href="#icon-task-manager"/></svg>
-              </span>
-              <div>
-                <div class="tile-name">Task Manager</div>
-                <div class="tile-code">Ctrl+Shift+Esc</div>
-              </div>
-            </div>
-
-            <div class="shortcut-tile" data-hotkey="win+e">
-              <span class="tile-emoji">
-                <svg class="deck-icon" width="24" height="24"><use href="#icon-folder"/></svg>
-              </span>
-              <div>
-                <div class="tile-name">File Explorer</div>
-                <div class="tile-code">Win + E</div>
-              </div>
-            </div>
-
-            <div class="shortcut-tile" data-hotkey="alt+f4">
-              <span class="tile-emoji">
-                <svg class="deck-icon" width="24" height="24"><use href="#icon-close-window"/></svg>
-              </span>
-              <div>
-                <div class="tile-name">Close Window</div>
-                <div class="tile-code">Alt + F4</div>
-              </div>
-            </div>
           </div>
         </div>
 
@@ -3093,7 +3114,7 @@
         <div class="pro-compare-row" data-pro-feature="customize">
           <span class="pro-compare-label">Customization</span>
           <span class="pro-compare-free">Default theme</span>
-          <span class="pro-compare-pro">Themes &amp; HUD <span class="pro-row-tag">PRO</span></span>
+          <span class="pro-compare-pro">Themes, HUD &amp; Macro Deck <span class="pro-row-tag">PRO</span></span>
         </div>
       </div>
 
@@ -3132,6 +3153,79 @@
 
       <!-- Hidden legacy close hook retained for backward DOM compatibility -->
       <button type="button" id="modal-btn-close-pro" hidden tabindex="-1" aria-hidden="true" style="display: none;">Close</button>
+    </div>
+  </div>
+
+  <!-- ================= CUSTOM MACRO EDITOR MODAL ================= -->
+  <div id="custom-macro-modal" class="modal-backdrop pro-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="macro-modal-title">
+    <div class="modal-card pro-modal-card" style="max-width: 400px;">
+      <div class="pro-modal-topbar">
+        <span class="pro-modal-badge">CUSTOM MACRO</span>
+        <button type="button" id="btn-close-macro-modal" class="pro-modal-close" aria-label="Close macro dialog" title="Close">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="pro-modal-header" style="margin-bottom: 12px;">
+        <h2 id="macro-modal-title" class="pro-modal-title">Add Custom Shortcut</h2>
+        <p class="pro-modal-sub">Synced to your PC and all paired phones.</p>
+      </div>
+      <div class="macro-form-stack">
+        <label class="macro-field-label" for="macro-input-label">Button Label</label>
+        <input type="text" id="macro-input-label" class="pro-key-input" maxlength="32" placeholder="e.g. VS Code Terminal">
+
+        <label class="macro-field-label" for="macro-select-type">Action Type</label>
+        <select id="macro-select-type" class="pro-key-input">
+          <option value="hotkey">Keyboard Hotkey Combo</option>
+          <option value="media">Media / Volume Action</option>
+          <option value="text">Type Text Snippet</option>
+        </select>
+
+        <div id="macro-hotkey-group">
+          <label class="macro-field-label" for="macro-input-keys">Keys (plus-separated, e.g. ctrl+shift+p)</label>
+          <input type="text" id="macro-input-keys" class="pro-key-input" maxlength="60" placeholder="ctrl+shift+p" autocomplete="off" spellcheck="false">
+          <div class="macro-chip-row" id="macro-key-chips">
+            <button type="button" class="macro-key-chip" data-macro-token="ctrl">Ctrl</button>
+            <button type="button" class="macro-key-chip" data-macro-token="alt">Alt</button>
+            <button type="button" class="macro-key-chip" data-macro-token="shift">Shift</button>
+            <button type="button" class="macro-key-chip" data-macro-token="win">Win</button>
+            <button type="button" class="macro-key-chip" data-macro-token="tab">Tab</button>
+            <button type="button" class="macro-key-chip" data-macro-token="enter">Enter</button>
+            <button type="button" class="macro-key-chip" data-macro-token="space">Space</button>
+          </div>
+        </div>
+
+        <div id="macro-media-group" style="display: none;">
+          <label class="macro-field-label" for="macro-select-media">Media Action</label>
+          <select id="macro-select-media" class="pro-key-input">
+            <option value="play_pause">Play / Pause</option>
+            <option value="mute">Mute / Unmute</option>
+            <option value="vol_up">Volume Up</option>
+            <option value="vol_down">Volume Down</option>
+            <option value="next">Next Track</option>
+            <option value="prev">Previous Track</option>
+          </select>
+        </div>
+
+        <div id="macro-text-group" style="display: none;">
+          <label class="macro-field-label" for="macro-input-text">Text to Type on PC</label>
+          <input type="text" id="macro-input-text" class="pro-key-input" maxlength="200" placeholder="Type snippet...">
+        </div>
+
+        <label class="macro-field-label" for="macro-select-color">Accent Color</label>
+        <select id="macro-select-color" class="pro-key-input">
+          <option value="cyan">Cyan</option>
+          <option value="lime">Emerald / Lime</option>
+          <option value="amber">Amber</option>
+          <option value="violet">Violet</option>
+          <option value="rose">Rose</option>
+          <option value="slate">Slate</option>
+        </select>
+
+        <div class="macro-modal-actions">
+          <button type="button" id="btn-delete-macro" class="neo-btn pro-preview-btn-end" style="display: none;">Delete</button>
+          <button type="button" id="btn-save-macro" class="pro-action-btn-main" style="margin: 0; flex: 1;">Save Shortcut</button>
+        </div>
+      </div>
     </div>
   </div>
 

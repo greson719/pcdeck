@@ -2824,6 +2824,9 @@
         mainWs.send(isProActive ? 'pro_status,1' : 'pro_check');
       }
     }
+    if (typeof window.loadCustomMacrosFromServer === 'function') {
+      window.loadCustomMacrosFromServer();
+    }
 
     // Auto-enable PC audio streaming if enabled in preferences.
     // Never override a manual stop, or every auto-reconnect would revive the stream.
@@ -2884,6 +2887,19 @@
         const cb = window._proAuthCallback;
         window._proAuthCallback = null;
         cb(isUnlocked, errMsg);
+      }
+      return;
+    }
+    if (typeof data === 'string' && data.startsWith('pro_required,')) {
+      const src = (data.split(',')[1] || 'shortcuts').trim();
+      if (typeof window.openProUpgradeModal === 'function') {
+        window.openProUpgradeModal({ source: src });
+      }
+      return;
+    }
+    if (data === 'macros_updated') {
+      if (typeof window.loadCustomMacrosFromServer === 'function') {
+        window.loadCustomMacrosFromServer();
       }
       return;
     }
@@ -5817,6 +5833,9 @@
   // --- Unified Transfer Progress Controller (Syncs PC & Phone Transfer Cards) ---
   let hideTransferTimeout = null;
 
+  let activeDownloadController = null;
+  let activeDownloadCancelled = false;
+
   function showTransferProgress({
     badge = 'UPLOAD',
     badgeClass = 'badge-upload',
@@ -5828,7 +5847,8 @@
     showOpenPhone = false,
     onOpenPc = null,
     onOpenPhone = null,
-    isDownload = false
+    isDownload = false,
+    indeterminate = false
   }) {
     if (hideTransferTimeout) {
       clearTimeout(hideTransferTimeout);
@@ -5846,10 +5866,11 @@
       const filenameEl = box.querySelector('.transfer-filename');
       if (filenameEl && filename) filenameEl.textContent = filename;
       const percentEl = box.querySelector('.transfer-percent');
-      if (percentEl) percentEl.textContent = `${safePercent}%`;
+      if (percentEl) percentEl.textContent = indeterminate ? 'Streaming' : `${safePercent}%`;
       const barEl = box.querySelector('.transfer-bar');
       if (barEl) {
-        barEl.style.width = `${safePercent}%`;
+        barEl.classList.toggle('indeterminate', Boolean(indeterminate));
+        barEl.style.width = indeterminate ? '34%' : `${safePercent}%`;
         if (isDownload) barEl.classList.add('downloading');
         else barEl.classList.remove('downloading');
       }
@@ -5884,6 +5905,23 @@
         }
       }
 
+      const btnGoUncapped = box.querySelector('[data-transfer-action="go-uncapped"]');
+      if (btnGoUncapped) {
+        const isPro = typeof window.isProUnlocked === 'function' ? window.isProUnlocked() : false;
+        const isActiveTransfer = safePercent < 100 && !String(badge || '').includes('FAILED') && !showOpenPc && !showOpenPhone;
+        btnGoUncapped.style.display = (!isPro && isActiveTransfer) ? 'inline-flex' : 'none';
+        btnGoUncapped.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof window._trackProFunnel === 'function') {
+            window._trackProFunnel('transfer_cta_click', 'transfer');
+          }
+          if (typeof window.openProUpgradeModal === 'function') {
+            window.openProUpgradeModal({ source: 'transfer' });
+          }
+        };
+      }
+
       const btnClose = box.querySelector('.transfer-close-btn') || box.querySelector('#btn-transfer-close');
       if (btnClose) {
         btnClose.onclick = (e) => {
@@ -5894,6 +5932,12 @@
           if (activeUploadXhr) {
             try { activeUploadXhr.abort(); } catch (_) {}
             activeUploadXhr = null;
+          }
+          // Abort active browser fetch download
+          activeDownloadCancelled = true;
+          if (activeDownloadController) {
+            try { activeDownloadController.abort(); } catch (_) {}
+            activeDownloadController = null;
           }
           // Cancel native Android transfers if present
           if (window.AndroidApp) {
@@ -6456,7 +6500,9 @@
     if (canStreamToBlob) {
       const startedAt = Date.now();
       let receivedBytes = 0;
+      activeDownloadCancelled = false;
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      activeDownloadController = controller;
       let readInactivityTimer = null;
       const resetReadTimer = () => {
         if (readInactivityTimer) clearTimeout(readInactivityTimer);
@@ -6467,7 +6513,7 @@
         }
       };
       resetReadTimer();
-      fetch(downloadUrl, controller ? { signal: controller.signal } : undefined)
+      fetch(singleDownloadUrl, controller ? { signal: controller.signal } : undefined)
         .then(async (resp) => {
           resetReadTimer();
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -6531,6 +6577,7 @@
           }, 60000);
 
           if (readInactivityTimer) clearTimeout(readInactivityTimer);
+          if (activeDownloadController === controller) activeDownloadController = null;
           const totalSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
           const avgMbps = ((receivedBytes / (1024 * 1024)) / totalSec).toFixed(1);
           showTransferProgress({
@@ -6548,6 +6595,8 @@
         })
         .catch((err) => {
           if (readInactivityTimer) clearTimeout(readInactivityTimer);
+          if (activeDownloadController === controller) activeDownloadController = null;
+          if (activeDownloadCancelled) return;
           console.warn('[Download] Fetch stream fallback to direct link:', err);
           try {
             const a = document.createElement('a');
@@ -6584,11 +6633,12 @@
         badge: 'DOWNLOADING',
         badgeClass: 'badge-download',
         filename: fileName,
-        percent: 100,
-        status: `Browser downloading "${fileName}"...`,
-        speed: 'Streaming',
+        percent: 0,
+        status: `Downloading "${fileName}" in browser...`,
+        speed: 'Check browser bar',
         showOpenPhone: false,
-        isDownload: true
+        isDownload: true,
+        indeterminate: true
       });
       hideTransferProgress(8000);
       if (onDone) onDone();
@@ -10109,6 +10159,9 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (!started && !isProPreviewRunning()) return;
     }
     if (!previewAeroEnabled) {
+      if (typeof window._trackProFunnel === 'function') {
+        window._trackProFunnel('aero_preview', 'customize');
+      }
       if (!prePreviewTheme) prePreviewTheme = document.body.getAttribute('data-theme') || 'default';
       document.body.setAttribute('data-theme', 'aero');
       if (typeof syncSystemThemeColorMeta === 'function') syncSystemThemeColorMeta();
@@ -10213,6 +10266,9 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     if (mainWs && mainWs.readyState === WebSocket.OPEN) {
       try { mainWs.send('pro_preview,1'); } catch (e) {}
     }
+    if (typeof window._trackProFunnel === 'function') {
+      window._trackProFunnel('preview_start', lastProModalSource || 'unknown');
+    }
 
     window.closeProUpgradeModal();
     updatePreviewBarUI();
@@ -10261,6 +10317,27 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     if (buyBtnText) buyBtnText.textContent = 'Unlock Lifetime Pro — $4.99';
   }
 
+  let lastProModalSource = 'unknown';
+
+  window._trackProFunnel = function(eventName, sourceName) {
+    const cleanEvent = String(eventName || 'modal_open').trim();
+    const cleanSource = String(sourceName || lastProModalSource || 'unknown').trim();
+    try {
+      if (typeof window.va === 'function') {
+        window.va('event', { name: `pro_${cleanEvent}`, source: cleanSource });
+      }
+    } catch (_) {}
+    try {
+      const apiUrl = typeof getPcApiUrl === 'function' ? getPcApiUrl('/api/pro/funnel') : '/api/pro/funnel';
+      fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: cleanEvent, source: cleanSource }),
+        keepalive: true
+      }).catch(() => {});
+    } catch (_) {}
+  };
+
   const PRO_UPGRADE_CONTEXTS = {
     fps: {
       subtitle: 'Unlock smoother 60 FPS screen mirroring.',
@@ -10275,7 +10352,11 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       highlight: 'transfer'
     },
     customize: {
-      subtitle: 'Unlock premium customization and Gaming HUD.',
+      subtitle: 'Unlock premium customization, Gaming HUD, and Macro Deck.',
+      highlight: 'customize'
+    },
+    shortcuts: {
+      subtitle: 'Unlock Custom Shortcut & Macro Decks synced to your PC.',
       highlight: 'customize'
     },
     default: {
@@ -10330,6 +10411,8 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     if (modal) {
       updatePppBanner();
       const opts = (typeof options === 'string') ? { source: options } : ((options && typeof options === 'object') ? options : {});
+      lastProModalSource = opts.source || 'default';
+      window._trackProFunnel('modal_open', lastProModalSource);
       const ctxKey = (opts.source && PRO_UPGRADE_CONTEXTS[opts.source]) ? opts.source : 'default';
       const ctx = PRO_UPGRADE_CONTEXTS[ctxKey];
 
@@ -10482,6 +10565,9 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     if (typeof window.updateTitlebarActions === 'function') {
       window.updateTitlebarActions(state.activeTab);
     }
+    if (typeof window.renderCustomMacros === 'function') {
+      window.renderCustomMacros();
+    }
   }
 
   async function activateDirectMobile(cleanKey) {
@@ -10512,6 +10598,9 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         localStorage.setItem('pcdeck_pro_instance_id', instanceId);
         localStorage.setItem('pcdeck_pro_meta', JSON.stringify(data));
         updateProUI();
+        if (typeof window._trackProFunnel === 'function') {
+          window._trackProFunnel('activate_success', lastProModalSource || 'unknown');
+        }
         if (typeof window.closeProUpgradeModal === 'function') window.closeProUpgradeModal();
         showCelebrationModal();
         showToast('PCDeck Pro Activated Successfully!', 'success');
@@ -10539,6 +10628,9 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     if (!keyStr || !keyStr.trim()) {
       showToast('Please enter your license key', 'warn');
       return false;
+    }
+    if (typeof window._trackProFunnel === 'function') {
+      window._trackProFunnel('activate_attempt', lastProModalSource || 'unknown');
     }
     const cleanKey = keyStr.replace(/\s+/g, '').replace(/['"]/g, '').toLowerCase();
 
@@ -10663,7 +10755,23 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     window.hideProCornerCard = function() {};
 
     window.openProWebsite = function() {
-      const checkoutUrl = 'https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&redirect_url=https://getpcdeck.com&singlePage=true&showDiscounts=false';
+      if (typeof window._trackProFunnel === 'function') {
+        window._trackProFunnel('checkout_click', lastProModalSource || 'unknown');
+      }
+      const isPlayBuild = Boolean(
+        window.AndroidApp &&
+        typeof window.AndroidApp.isPlayStoreBuild === 'function' &&
+        window.AndroidApp.isPlayStoreBuild()
+      );
+      if (isPlayBuild) {
+        const panel = document.getElementById('pro-key-entry-panel');
+        if (panel) panel.style.display = 'block';
+        const inp = document.getElementById('modal-pro-key-input');
+        if (inp) inp.focus();
+        showToast('Enter your PCDeck Pro license key below or upgrade from PC at getpcdeck.com', 'info');
+        return;
+      }
+      const checkoutUrl = 'https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&redirect_url=https://getpcdeck.com/thank-you/&singlePage=true&showDiscounts=false';
       if (window.AndroidApp && typeof window.AndroidApp.openUrl === 'function') {
         window.AndroidApp.openUrl(checkoutUrl);
       } else {
@@ -10673,6 +10781,307 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         }
       }
     };
+
+    // Custom Macro Deck (Pro Feature)
+    const DEFAULT_MACRO_TEMPLATES = [
+      { id: 'preset_run_dialog', label: 'Run Dialog', subtitle: 'WIN+R', color: 'cyan', steps: [{ type: 'hotkey', keys: 'win+r' }] },
+      { id: 'preset_pc_settings', label: 'PC Settings', subtitle: 'WIN+I', color: 'violet', steps: [{ type: 'hotkey', keys: 'win+i' }] },
+      { id: 'preset_mute_audio', label: 'Mute / Unmute', subtitle: 'MEDIA: MUTE', color: 'amber', steps: [{ type: 'media', action: 'mute' }] }
+    ];
+    let customMacrosList = [];
+    let editingMacroId = null;
+
+    function loadCachedMacros() {
+      try {
+        localStorage.removeItem('pcdeck_custom_macros_v1');
+        const raw = localStorage.getItem('pcdeck_custom_macros_v2');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        }
+      } catch (_) {}
+      return DEFAULT_MACRO_TEMPLATES.map(m => ({ ...m, steps: m.steps.map(s => ({ ...s })) }));
+    }
+
+    function saveCachedMacros(list) {
+      try { localStorage.setItem('pcdeck_custom_macros_v2', JSON.stringify(list)); } catch (_) {}
+    }
+
+    function describeMacroSubtitle(macro) {
+      if (macro && macro.subtitle) return macro.subtitle;
+      const first = (macro && Array.isArray(macro.steps) && macro.steps[0]) ? macro.steps[0] : null;
+      if (!first) return 'Custom';
+      if (first.type === 'hotkey') return String(first.keys || '').toUpperCase();
+      if (first.type === 'media') return `MEDIA: ${String(first.action || '').toUpperCase()}`;
+      if (first.type === 'text') return String(first.text || '').slice(0, 20);
+      return 'Macro';
+    }
+
+    function runCustomMacro(macro, tileEl) {
+      vibrate(20);
+      if (!window.isProUnlocked || !window.isProUnlocked()) {
+        if (typeof window._trackProFunnel === 'function') {
+          window._trackProFunnel('macro_gate_hit', 'shortcuts');
+        }
+        if (typeof window.openProUpgradeModal === 'function') {
+          window.openProUpgradeModal({ source: 'shortcuts' });
+        }
+        showToast('Custom Macro Deck requires PCDeck Pro (or 3-min Preview)', 'warn');
+        return;
+      }
+      if (!mainWs || mainWs.readyState !== WebSocket.OPEN) {
+        showToast('Connect to PC first to run macros', 'warn');
+        return;
+      }
+      if (tileEl) {
+        tileEl.classList.add('macro-fired');
+        setTimeout(() => tileEl.classList.remove('macro-fired'), 260);
+      }
+      const payload = JSON.stringify(macro.steps || []);
+      mainWs.send(`macro,${payload}`);
+      showToast(`Executed: ${macro.label}`, 'success');
+    }
+
+    function renderCustomMacros() {
+      const deck = document.getElementById('custom-macros-deck');
+      const proTag = document.getElementById('custom-macros-pro-tag');
+      const isPro = typeof window.isProUnlocked === 'function' ? window.isProUnlocked() : false;
+      if (proTag) {
+        proTag.textContent = isPro ? 'ACTIVE' : 'PRO';
+      }
+      if (!deck) return;
+      deck.innerHTML = '';
+      if (!customMacrosList.length) {
+        customMacrosList = loadCachedMacros();
+      }
+      customMacrosList.forEach((macro) => {
+        const tile = document.createElement('div');
+        tile.className = `shortcut-tile custom-macro-tile macro-color-${macro.color || 'cyan'}`;
+        tile.setAttribute('data-macro-id', macro.id);
+
+        const mainWrap = document.createElement('div');
+        mainWrap.className = 'custom-macro-main';
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'tile-name';
+        nameEl.textContent = macro.label || 'Macro';
+
+        const codeEl = document.createElement('div');
+        codeEl.className = 'tile-code';
+        codeEl.textContent = isPro ? describeMacroSubtitle(macro) : `${describeMacroSubtitle(macro)} · PRO`;
+
+        mainWrap.appendChild(nameEl);
+        mainWrap.appendChild(codeEl);
+        tile.appendChild(mainWrap);
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'custom-macro-edit-btn';
+        editBtn.title = 'Edit Macro';
+        editBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+        editBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          openMacroEditorModal(macro);
+        };
+        tile.appendChild(editBtn);
+
+        tile.onclick = () => runCustomMacro(macro, tile);
+        deck.appendChild(tile);
+      });
+    }
+
+    async function saveCustomMacrosToServer(nextList) {
+      customMacrosList = nextList;
+      saveCachedMacros(nextList);
+      renderCustomMacros();
+      try {
+        const res = await fetch(getPcApiUrl('/api/macros'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ macros: nextList })
+        });
+        if (res.status === 403) {
+          if (typeof window.openProUpgradeModal === 'function') {
+            window.openProUpgradeModal({ source: 'shortcuts' });
+          }
+          return false;
+        }
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.macros)) {
+          customMacrosList = data.macros;
+          saveCachedMacros(customMacrosList);
+          renderCustomMacros();
+        }
+        return res.ok;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    window.loadCustomMacrosFromServer = async function() {
+      try {
+        const res = await fetch(getPcApiUrl('/api/macros'));
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.macros) && data.macros.length > 0) {
+          customMacrosList = data.macros;
+          saveCachedMacros(customMacrosList);
+          renderCustomMacros();
+        }
+      } catch (_) {}
+    };
+
+    function syncMacroFormTypeVisibility() {
+      const selType = document.getElementById('macro-select-type');
+      const val = selType ? selType.value : 'hotkey';
+      const hk = document.getElementById('macro-hotkey-group');
+      const md = document.getElementById('macro-media-group');
+      const tx = document.getElementById('macro-text-group');
+      if (hk) hk.style.display = val === 'hotkey' ? 'block' : 'none';
+      if (md) md.style.display = val === 'media' ? 'block' : 'none';
+      if (tx) tx.style.display = val === 'text' ? 'block' : 'none';
+    }
+
+    function closeMacroEditorModal() {
+      const m = document.getElementById('custom-macro-modal');
+      if (m) m.style.display = 'none';
+      editingMacroId = null;
+    }
+
+    function openMacroEditorModal(macro) {
+      if (!window.isProUnlocked || !window.isProUnlocked()) {
+        if (typeof window._trackProFunnel === 'function') {
+          window._trackProFunnel('macro_gate_hit', 'shortcuts');
+        }
+        if (typeof window.openProUpgradeModal === 'function') {
+          window.openProUpgradeModal({ source: 'shortcuts' });
+        }
+        showToast('Custom Macro Deck requires PCDeck Pro (or 3-min Preview)', 'warn');
+        return;
+      }
+      const modal = document.getElementById('custom-macro-modal');
+      if (!modal) return;
+      editingMacroId = macro ? macro.id : null;
+      const titleEl = document.getElementById('macro-modal-title');
+      const lblInput = document.getElementById('macro-input-label');
+      const typeSel = document.getElementById('macro-select-type');
+      const keysInput = document.getElementById('macro-input-keys');
+      const mediaSel = document.getElementById('macro-select-media');
+      const textInput = document.getElementById('macro-input-text');
+      const colorSel = document.getElementById('macro-select-color');
+      const delBtn = document.getElementById('btn-delete-macro');
+
+      if (titleEl) titleEl.textContent = macro ? 'Edit Custom Shortcut' : 'Add Custom Shortcut';
+      if (lblInput) lblInput.value = macro ? (macro.label || '') : '';
+      if (colorSel) colorSel.value = macro ? (macro.color || 'cyan') : 'cyan';
+      if (delBtn) delBtn.style.display = macro ? 'inline-flex' : 'none';
+
+      const first = (macro && Array.isArray(macro.steps) && macro.steps[0]) ? macro.steps[0] : { type: 'hotkey', keys: '' };
+      if (typeSel) typeSel.value = first.type || 'hotkey';
+      if (keysInput) keysInput.value = first.type === 'hotkey' ? (first.keys || '') : '';
+      if (mediaSel) mediaSel.value = first.type === 'media' ? (first.action || 'play_pause') : 'play_pause';
+      if (textInput) textInput.value = first.type === 'text' ? (first.text || '') : '';
+
+      syncMacroFormTypeVisibility();
+      modal.style.display = 'flex';
+      if (lblInput) lblInput.focus();
+    }
+
+    customMacrosList = loadCachedMacros();
+    renderCustomMacros();
+
+    const btnAddMacro = document.getElementById('btn-add-custom-macro');
+    if (btnAddMacro) btnAddMacro.onclick = () => openMacroEditorModal(null);
+
+    const btnCloseMacro = document.getElementById('btn-close-macro-modal');
+    if (btnCloseMacro) btnCloseMacro.onclick = closeMacroEditorModal;
+
+    const macroModalBackdrop = document.getElementById('custom-macro-modal');
+    if (macroModalBackdrop) {
+      macroModalBackdrop.addEventListener('click', (ev) => {
+        if (ev.target === macroModalBackdrop) closeMacroEditorModal();
+      });
+    }
+
+    const macroTypeSel = document.getElementById('macro-select-type');
+    if (macroTypeSel) macroTypeSel.onchange = syncMacroFormTypeVisibility;
+
+    document.querySelectorAll('.macro-key-chip').forEach((chip) => {
+      chip.onclick = () => {
+        const tok = chip.getAttribute('data-macro-token');
+        const keysInput = document.getElementById('macro-input-keys');
+        if (!tok || !keysInput) return;
+        const cur = keysInput.value.trim().toLowerCase();
+        const parts = cur ? cur.split('+').map(s => s.trim()).filter(Boolean) : [];
+        if (!parts.includes(tok)) parts.push(tok);
+        keysInput.value = parts.join('+');
+        keysInput.focus();
+      };
+    });
+
+    const btnSaveMacro = document.getElementById('btn-save-macro');
+    if (btnSaveMacro) {
+      btnSaveMacro.onclick = async () => {
+        const lbl = (document.getElementById('macro-input-label')?.value || '').trim();
+        const mType = document.getElementById('macro-select-type')?.value || 'hotkey';
+        const color = document.getElementById('macro-select-color')?.value || 'cyan';
+        if (!lbl) {
+          showToast('Enter a button label', 'warn');
+          return;
+        }
+        let step = null;
+        let subtitle = '';
+        if (mType === 'hotkey') {
+          const rawKeys = (document.getElementById('macro-input-keys')?.value || '').trim().toLowerCase().replace(/\s+/g, '');
+          if (!rawKeys || !/^[a-z0-9_+\-]+$/.test(rawKeys)) {
+            showToast('Enter valid keys like ctrl+shift+p', 'warn');
+            return;
+          }
+          step = { type: 'hotkey', keys: rawKeys };
+          subtitle = rawKeys.toUpperCase();
+        } else if (mType === 'media') {
+          const act = document.getElementById('macro-select-media')?.value || 'play_pause';
+          step = { type: 'media', action: act };
+          subtitle = `MEDIA: ${act.toUpperCase()}`;
+        } else {
+          const txt = document.getElementById('macro-input-text')?.value || '';
+          if (!txt) {
+            showToast('Enter text to type', 'warn');
+            return;
+          }
+          step = { type: 'text', text: txt };
+          subtitle = txt.slice(0, 20);
+        }
+
+        const item = {
+          id: editingMacroId || `macro_${Date.now()}`,
+          label: lbl.slice(0, 32),
+          subtitle,
+          color,
+          steps: [step]
+        };
+        const nextList = editingMacroId
+          ? customMacrosList.map(m => (m.id === editingMacroId ? item : m))
+          : [...customMacrosList, item];
+
+        closeMacroEditorModal();
+        await saveCustomMacrosToServer(nextList);
+        showToast('Custom macro saved!', 'success');
+      };
+    }
+
+    const btnDeleteMacro = document.getElementById('btn-delete-macro');
+    if (btnDeleteMacro) {
+      btnDeleteMacro.onclick = async () => {
+        if (!editingMacroId) return;
+        const nextList = customMacrosList.filter(m => m.id !== editingMacroId);
+        closeMacroEditorModal();
+        await saveCustomMacrosToServer(nextList);
+        showToast('Macro deleted', 'info');
+      };
+    }
+
+    window.renderCustomMacros = renderCustomMacros;
 
     // Modal buttons
     const btnOpenPro = document.getElementById('btn-open-pro-upgrade');
@@ -15479,6 +15888,107 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     window.addEventListener('pagehide', purgeActiveInputsOnInterruption);
     initCrtWheelNav();
     initCrtKeyboardHandlers();
+    initKeysCardStars();
+  }
+
+  function initKeysCardStars() {
+    const tab = document.getElementById('tab-keyboard');
+    const container = tab ? tab.querySelector('.scroll-container') : null;
+    if (!tab || !container) return;
+
+    const STORAGE_KEY = 'pcdeck_keys_starred_v1';
+    const cards = Array.from(container.querySelectorAll('.neo-card[data-keys-card]'));
+    if (!cards.length) return;
+    const defaultOrder = cards.map(c => c.getAttribute('data-keys-card'));
+    const cardMap = new Map(cards.map(c => [c.getAttribute('data-keys-card'), c]));
+
+    try { localStorage.removeItem('pcdeck_keys_layout_v1'); } catch (_) {}
+
+    function loadStarred() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            return parsed.filter(id => cardMap.has(id));
+          }
+        }
+      } catch (_) {}
+      return [];
+    }
+
+    let starredIds = loadStarred();
+
+    function saveStarred() {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(starredIds)); } catch (_) {}
+    }
+
+    function applyStarOrder() {
+      const starredSet = new Set(starredIds);
+      const finalOrder = [
+        ...starredIds.filter(id => cardMap.has(id)),
+        ...defaultOrder.filter(id => !starredSet.has(id)),
+      ];
+      finalOrder.forEach((id) => {
+        const el = cardMap.get(id);
+        if (el) container.appendChild(el);
+      });
+      cards.forEach((card) => {
+        const id = card.getAttribute('data-keys-card');
+        const isStarred = starredSet.has(id);
+        card.classList.toggle('keys-card-starred', isStarred);
+        const btn = card.querySelector('.keys-star-btn');
+        if (btn) {
+          btn.classList.toggle('starred', isStarred);
+          btn.setAttribute('aria-pressed', isStarred ? 'true' : 'false');
+          btn.title = isStarred ? 'Unpin from top' : 'Star to pin at top';
+          btn.innerHTML = isStarred
+            ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>'
+            : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+        }
+      });
+    }
+
+    cards.forEach((card) => {
+      const header = card.querySelector('.card-header-clean');
+      if (!header || header.querySelector('.keys-star-btn')) return;
+
+      const rightWrap = document.createElement('div');
+      rightWrap.className = 'keys-header-right';
+
+      Array.from(header.children).forEach((child) => {
+        if (!child.classList.contains('card-title-wrap')) {
+          rightWrap.appendChild(child);
+        }
+      });
+
+      const starBtn = document.createElement('button');
+      starBtn.type = 'button';
+      starBtn.className = 'keys-star-btn';
+      starBtn.onclick = (e) => {
+        e.stopPropagation();
+        const id = card.getAttribute('data-keys-card');
+        if (!id) return;
+        const already = starredIds.includes(id);
+        if (already) {
+          starredIds = starredIds.filter(x => x !== id);
+        } else {
+          starredIds = [id, ...starredIds.filter(x => x !== id)];
+        }
+        saveStarred();
+        applyStarOrder();
+        if (!already && container.scrollTo) {
+          container.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        const title = card.querySelector('.card-title-text')?.textContent || 'Card';
+        showToast(already ? `Unpinned ${title}` : `Starred ${title} to top`, 'info');
+      };
+
+      rightWrap.appendChild(starBtn);
+      header.appendChild(rightWrap);
+    });
+
+    applyStarOrder();
   }
 
   if (document.readyState === 'loading') {
