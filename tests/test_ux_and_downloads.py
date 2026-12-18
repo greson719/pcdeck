@@ -173,7 +173,8 @@ def test_audio_low_latency_and_ux_contracts():
     assert "Unlock the full PCDeck experience." in html
     assert "/api/debug_log" not in html
     assert "ppp" not in html.lower()
-    assert "Regional pricing &amp; local currency applied automatically at checkout" in html
+    assert "Tax &amp; local currency applied automatically at checkout" in html
+    assert 'id="pro-modal-country-select"' not in html
     assert "money-back" not in html.lower()
     assert "Instant license key" in html
     assert "PRO UNLOCK" in html

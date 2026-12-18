@@ -54,11 +54,32 @@ def get_or_create_ssl_cert(primary_ip: str = "127.0.0.1") -> Tuple[Optional[str]
     cert_path = os.path.join(ssl_dir, "cert.pem")
     key_path = os.path.join(ssl_dir, "key.pem")
 
-    # If both files already exist and have valid non-zero size, reuse them
+    # Reuse existing cert ONLY when it is valid and still covers primary_ip (e.g. hotspot/LAN IP changes regenerate SAN)
     if os.path.isfile(cert_path) and os.path.isfile(key_path):
         try:
             if os.path.getsize(cert_path) > 200 and os.path.getsize(key_path) > 200:
-                return cert_path, key_path
+                should_reuse = True
+                try:
+                    from cryptography import x509
+                    with open(cert_path, "rb") as cf:
+                        existing = x509.load_pem_x509_certificate(cf.read())
+                    now_utc = datetime.datetime.now(datetime.timezone.utc)
+                    if existing.not_valid_after_utc <= (now_utc + datetime.timedelta(days=30)):
+                        should_reuse = False
+                    elif primary_ip:
+                        try:
+                            target_ip = ipaddress.ip_address(primary_ip)
+                            san_ext = existing.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+                            san_ips = set(san_ext.get_values_for_type(x509.IPAddress))
+                            if target_ip not in san_ips:
+                                print(f"[SSL] LAN IP changed ({primary_ip} not in cert SAN) — regenerating certificate.", flush=True)
+                                should_reuse = False
+                        except ValueError:
+                            pass
+                except Exception:
+                    pass
+                if should_reuse:
+                    return cert_path, key_path
         except Exception:
             pass
 

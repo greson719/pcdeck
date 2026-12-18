@@ -560,6 +560,130 @@ def deactivate_license() -> Tuple[bool, str]:
         return False, f"Failed to deactivate: {e}"
 
 
+# Exact Dodo Payments localized currency overrides & PPP tiers for pdt_0Np7oiRe7Art1gb9IAx8K
+# Tax-inclusive pricing is ON globally inside Dodo.
+DODO_EUROZONE_COUNTRIES = frozenset({
+    "AT", "BE", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR",
+    "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PT", "SI", "SK",
+})
+
+DODO_COUNTRY_CURRENCY_PRICES = {
+    "US": {"currency": "USD", "price": "$4.99", "methods": "Cards, Apple Pay, Google Pay"},
+    "IN": {"currency": "INR", "price": "₹199", "methods": "UPI & Cards"},
+    "BR": {"currency": "BRL", "price": "R$14.90", "methods": "Pix & Cards"},
+    "ID": {"currency": "IDR", "price": "Rp 39,000", "methods": "QRIS, E-Wallets & Cards"},
+    "GB": {"currency": "GBP", "price": "£3.99", "methods": "Cards, Apple Pay, Google Pay"},
+    "CA": {"currency": "CAD", "price": "CA$6.99", "methods": "Cards, Apple Pay, Google Pay"},
+    "AU": {"currency": "AUD", "price": "A$7.99", "methods": "Cards, Apple Pay, Google Pay"},
+    "MX": {"currency": "MXN", "price": "MX$59", "methods": "Cards & Local Methods"},
+    "PH": {"currency": "PHP", "price": "₱149", "methods": "GCash & Cards"},
+    "PL": {"currency": "PLN", "price": "PLN 14.99", "methods": "BLIK & Cards"},
+    "SA": {"currency": "SAR", "price": "SAR 14.99", "methods": "Cards, Apple Pay, Google Pay"},
+    "AE": {"currency": "AED", "price": "AED 14.99", "methods": "Cards, Apple Pay, Google Pay"},
+}
+
+DODO_PPP_PERCENTAGES = {
+    # 50% PPP
+    "AR": 50, "BD": 50, "BG": 50, "CL": 50, "CN": 50, "CO": 50, "DM": 50,
+    "EG": 50, "HU": 50, "KH": 50, "LC": 50, "MV": 50, "NG": 50, "OM": 50,
+    "PE": 50, "PK": 50, "RO": 50, "TH": 50, "TR": 50, "TT": 50, "UA": 50,
+    "VN": 50, "ZA": 50,
+    # 30%–45% PPP
+    "AF": 30, "AO": 30, "AZ": 30, "BT": 30, "BI": 30, "BY": 30, "GH": 30,
+    "GM": 30, "GW": 30, "IR": 30, "KE": 30, "KG": 30, "LA": 30, "LK": 30,
+    "MG": 30, "MM": 30, "MR": 30, "MW": 30, "MY": 30, "NP": 30, "RU": 30,
+    "RW": 30, "SL": 30, "SR": 30, "SY": 30, "TJ": 30, "TL": 30, "TN": 30,
+    "TM": 30, "TZ": 30, "UZ": 30, "ZM": 30,
+    "AM": 35, "BA": 35, "BF": 35, "BJ": 35, "BN": 35, "BO": 35, "BW": 35,
+    "CG": 35, "CI": 35, "CM": 35, "DZ": 35, "ET": 35, "GE": 35, "GN": 35,
+    "GY": 35, "KZ": 35, "LS": 35, "MK": 35, "ML": 35, "MN": 35, "NE": 35,
+    "NI": 35, "PY": 35, "SN": 35, "SZ": 35, "TD": 35, "TG": 35, "UG": 35,
+    "CD": 40, "CF": 40, "DO": 40, "FJ": 40, "GA": 40, "GQ": 40, "IQ": 40,
+    "LB": 40, "MA": 40, "MD": 40, "ME": 40, "MU": 40, "MZ": 40, "NA": 40,
+    "RS": 40, "SO": 40, "SV": 40, "ZW": 40,
+    "AL": 45, "BH": 45, "CV": 45, "DJ": 45, "EC": 45, "GT": 45, "HN": 45,
+    "JO": 45, "KM": 45, "LR": 45, "LY": 45, "PA": 45, "SD": 45,
+    # 55%–95% PPP
+    "BZ": 55, "CZ": 55, "MO": 55, "ST": 55, "SC": 55, "VC": 55,
+    "CR": 60, "GD": 60, "JM": 60, "KW": 60, "PG": 60, "QA": 60, "WS": 60,
+    "AD": 65, "HT": 65, "PS": 65, "UY": 65,
+    "AG": 70, "CW": 70, "HK": 70, "KI": 70, "KN": 70, "SB": 70,
+    "AW": 75, "GL": 75, "SM": 75, "SX": 75, "TO": 75,
+    "PR": 80, "PW": 85, "TV": 85, "FO": 90, "MH": 90, "VI": 90, "VU": 90,
+    "BS": 95, "FM": 95, "IL": 95,
+}
+
+
+def detect_system_country_code() -> str:
+    """Detect 2-letter ISO country offline via Windows GeoID or OS locale."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            geo = ctypes.windll.kernel32.GetUserGeoID(16)
+            buf = ctypes.create_unicode_buffer(10)
+            ctypes.windll.kernel32.GetGeoInfoW(geo, 4, buf, 10, 0)
+            geo_code = buf.value.strip().upper()
+            if len(geo_code) == 2 and geo_code.isalpha():
+                return geo_code
+        except Exception:
+            pass
+    try:
+        import locale
+        loc = (locale.getlocale()[0] or os.environ.get("LC_ALL") or os.environ.get("LANG") or "").strip()
+        if "_" in loc or "-" in loc:
+            sep = "_" if "_" in loc else "-"
+            region = loc.split(".")[0].split(sep)[-1].upper()
+            if len(region) == 2 and region.isalpha():
+                return region
+    except Exception:
+        pass
+    return "US"
+
+
+def get_native_pro_pricing(country_code: str = "") -> Dict[str, Any]:
+    """Return local tax-inclusive price metadata matching Dodo checkout."""
+    code = (country_code or detect_system_country_code() or "US").strip().upper()
+    if code in DODO_COUNTRY_CURRENCY_PRICES:
+        entry = DODO_COUNTRY_CURRENCY_PRICES[code]
+        return {
+            "country": code,
+            "currency": entry["currency"],
+            "price_display": entry["price"],
+            "exact": True,
+            "ppp_pct": DODO_PPP_PERCENTAGES.get(code, 100),
+            "note": f"Local {entry['currency']} pricing ({entry['methods']}, tax incl.)",
+        }
+    if code in DODO_EUROZONE_COUNTRIES:
+        return {
+            "country": code,
+            "currency": "EUR",
+            "price_display": "€4.99",
+            "exact": True,
+            "ppp_pct": 100,
+            "note": "Local EUR pricing (Cards, Apple Pay, Google Pay, tax incl.)",
+        }
+    ppp_pct = DODO_PPP_PERCENTAGES.get(code, 100)
+    if ppp_pct < 100:
+        cents = (499 * ppp_pct) // 100
+        usd_val = f"${cents / 100:.2f}"
+        return {
+            "country": code,
+            "currency": "USD",
+            "price_display": f"~{usd_val}",
+            "exact": False,
+            "ppp_pct": ppp_pct,
+            "note": "Tax & local currency applied automatically at checkout",
+        }
+    return {
+        "country": code,
+        "currency": "USD",
+        "price_display": "$4.99",
+        "exact": True,
+        "ppp_pct": 100,
+        "note": "One-time payment (Cards, Apple Pay, Google Pay, tax incl.)",
+    }
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="PCDeck Pro License Manager CLI")

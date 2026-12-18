@@ -112,17 +112,26 @@ class AudioStreamer:
             self.capture_thread.start()
 
     def stop(self):
-        """Stops the audio capture."""
+        """Stops the audio capture without cross-thread double-free of PortAudio handles."""
         thread_to_join = None
+        stream = None
+        pa = None
         with self._lifecycle_lock:
             self._capture_gen += 1
             self.is_running = False
-            stream = self.stream
-            self.stream = None
-            pa = self.pyaudio_instance
-            self.pyaudio_instance = None
             thread_to_join = self.capture_thread
             self.capture_thread = None
+            if not thread_to_join:
+                stream = self.stream
+                self.stream = None
+                pa = self.pyaudio_instance
+                self.pyaudio_instance = None
+
+        # Let _run_capture's finally block own stop_stream/close/terminate when the thread is alive
+        # to prevent PortAudio/WASAPI C-heap corruption (0xc0000374) during shutdown.
+        if thread_to_join and thread_to_join is not threading.current_thread() and thread_to_join.is_alive():
+            thread_to_join.join(timeout=2.0)
+            return
 
         if stream:
             try:
@@ -130,8 +139,6 @@ class AudioStreamer:
                 stream.close()
             except Exception:
                 pass
-        if thread_to_join and thread_to_join is not threading.current_thread() and thread_to_join.is_alive():
-            thread_to_join.join(timeout=1.5)
         if pa:
             try:
                 pa.terminate()
@@ -240,8 +247,8 @@ class AudioStreamer:
                     if loop and loop.is_running():
                         def safe_put(queue=q, data=chunk):
                             try:
-                                # Keep subscriber backlog <= 10 chunks (~106ms) for snappy, echo-free playback
-                                while queue.qsize() > 10:
+                                # Keep subscriber backlog <= 16 chunks (~170ms) so 2.4 GHz jitter bursts don't starve playback
+                                while queue.qsize() > 16:
                                     try:
                                         queue.get_nowait()
                                     except Exception:
@@ -251,7 +258,7 @@ class AudioStreamer:
                                 pass
                         loop.call_soon_threadsafe(safe_put)
                     else:
-                        while q.qsize() > 10:
+                        while q.qsize() > 16:
                             try:
                                 q.get_nowait()
                             except Exception:
@@ -346,7 +353,8 @@ class AudioStreamer:
                         try:
                             client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                             client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
-                            client.settimeout(0.05)
+                            # Allow brief 2.4 GHz Wi-Fi jitter spikes without killing the native APK audio socket
+                            client.settimeout(1.5)
                         except Exception:
                             pass
                         with self._tcp_lock:

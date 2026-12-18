@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#09090b">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PCDeck">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>PCDeck - Wireless PC Touch Deck &amp; Streamer</title>
   
@@ -12,13 +13,16 @@
   <meta name="theme-color" content="#09090b">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="PCDeck_Master_Logo.png">
-  <link rel="preload" href="style.css?v=2.8.1.8" as="style">
-  <link rel="preload" href="app.js?v=2.8.1.8" as="script">
-  <link rel="stylesheet" href="style.css?v=2.8.1.8">
+  <link rel="apple-touch-icon" href="icon-512.png">
+  <link rel="preload" href="style.css?v=2.8.1.15" as="style">
+  <link rel="preload" href="pricing_local.js?v=2.8.1.15" as="script">
+  <link rel="preload" href="app.js?v=2.8.1.15" as="script">
+  <link rel="stylesheet" href="style.css?v=2.8.1.15">
   <script>
     window.switchTabNav = window.switchTabNav || function (_el, targetId) { window._queuedTabNav = targetId; };
   </script>
-  <script src="app.js?v=2.8.1.8" defer></script>
+  <script src="pricing_local.js?v=2.8.1.15" defer></script>
+  <script src="app.js?v=2.8.1.15" defer></script>
 </head>
 <body class="on-screen-tab">
   <!-- ==========================================================================
@@ -668,6 +672,7 @@
           <div id="screen-loader" class="screen-loader">
             <div class="neo-spinner"></div>
             <span>STREAMING PC SCREEN...</span>
+            <button type="button" id="btn-screen-retry" style="display: none; margin-top: 6px; padding: 7px 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.25); background: rgba(16,185,129,0.2); color: #f4f4f5; font-size: 0.78rem; font-weight: 700; cursor: pointer;">Retry Connection</button>
           </div>
         </div>
 
@@ -1463,7 +1468,6 @@
               <span class="card-dot dot-lime"></span>
               <span class="card-title-text">Live Typing</span>
             </div>
-            <span class="mini-status-chip">KEYBOARD</span>
           </div>
 
           <!-- Live Real-Time Typing Input Strip -->
@@ -1524,7 +1528,6 @@
               <span class="card-dot dot-cyan"></span>
               <span class="card-title-text">Numpad</span>
             </div>
-            <span class="mini-status-chip">NUMERIC</span>
           </div>
 
           <div class="cyber-numpad-grid">
@@ -1599,7 +1602,6 @@
               <span class="card-dot dot-yellow"></span>
               <span class="card-title-text">Navigation</span>
             </div>
-            <span class="mini-status-chip">D-PAD</span>
           </div>
 
           <!-- Document / Page Navigation Cluster -->
@@ -1663,7 +1665,6 @@
               <span class="card-dot dot-pink"></span>
               <span class="card-title-text">Modifiers</span>
             </div>
-            <span class="mini-status-chip">SYSTEM</span>
           </div>
           <div class="keys-matrix-4">
             <button class="grid-key key-warn" data-key="escape">Esc</button>
@@ -1690,7 +1691,6 @@
               <span class="card-dot dot-cyan"></span>
               <span class="card-title-text">Shortcuts</span>
             </div>
-            <span class="mini-status-chip">CLIPBOARD</span>
           </div>
           <div class="keys-matrix-4">
             <button class="grid-key key-cyan" data-hotkey="ctrl+c">Ctrl+C</button>
@@ -1711,7 +1711,6 @@
               <span class="card-dot dot-yellow"></span>
               <span class="card-title-text">Function &amp; Modifier Keys</span>
             </div>
-            <span class="mini-status-chip">F1 - F12 + MODS</span>
           </div>
           <!-- Quick Modifier Key Toggles (Shift, Ctrl, Alt, Win) -->
           <div class="fkeys-modifiers-row">
@@ -1743,7 +1742,6 @@
               <span class="card-dot dot-cyan"></span>
               <span class="card-title-text">Windows Shortcuts</span>
             </div>
-            <span class="mini-status-chip">SYSTEM</span>
           </div>
           <div class="shortcuts-deck">
             <div class="shortcut-tile" data-hotkey="win+d">
@@ -1830,7 +1828,6 @@
               <span class="card-dot" style="background: #ef4444;"></span>
               <span class="card-title-text">System Power</span>
             </div>
-            <span class="mini-status-chip" style="color: #ef4444; border-color: rgba(239, 68, 68, 0.32);">HOST POWER</span>
           </div>
           <div class="system-power-row" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
             <div style="font-size: 0.76rem; color: var(--text-muted); line-height: 1.4;">
@@ -1983,15 +1980,24 @@
               </button>
             </div>
           </div>
-          <div class="transfer-track">
-            <div class="transfer-bar" style="width: 0%;"></div>
+          <div class="transfer-visual-row" data-direction="upload">
+            <span class="transfer-endpoint transfer-endpoint-pc" title="PC" aria-label="PC">
+              <svg class="deck-icon" width="14" height="14"><use href="#icon-pc"/></svg>
+            </span>
+            <div class="transfer-track">
+              <div class="transfer-bar" style="width: 0%;"></div>
+            </div>
+            <span class="transfer-endpoint transfer-endpoint-phone" title="Phone" aria-label="Phone">
+              <svg class="deck-icon" width="14" height="14"><use href="#icon-phone"/></svg>
+            </span>
           </div>
           <div class="transfer-footer-row">
             <span class="transfer-status">Preparing transfer...</span>
-            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
+            <div class="transfer-footer-actions">
               <span class="transfer-speed">-- MB/s</span>
-              <button class="neo-btn transfer-upgrade-btn" data-transfer-action="go-uncapped" style="display: none; height: 26px; font-size: 0.65rem; padding: 2px 8px; font-weight: 800;" title="Free transfers cap at 10 MB/s — Unlock Uncapped Wi-Fi">
-                <span>10 MB/s Cap · Go Uncapped</span>
+              <button type="button" class="transfer-speed-toggle transfer-upgrade-btn" data-transfer-action="go-uncapped" style="display: none;" title="Currently capped at 10 MB/s (Free) — Tap Faster to unlock uncapped Wi-Fi">
+                <span class="tst-seg tst-free">10 MB/s</span>
+                <span class="tst-seg tst-pro"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Faster · PRO</span></span>
               </button>
               <button id="btn-transfer-open-phone" class="neo-btn btn-lime" data-transfer-action="open-phone" style="display: none; height: 26px; font-size: 0.65rem; padding: 2px 8px; font-weight: 800;" title="Open in Phone File Manager">
                 <svg class="deck-icon" width="12" height="12"><use href="#icon-phone"/></svg>
@@ -2148,15 +2154,24 @@
               </button>
             </div>
           </div>
-          <div class="transfer-track">
-            <div class="transfer-bar" style="width: 0%;"></div>
+          <div class="transfer-visual-row" data-direction="upload">
+            <span class="transfer-endpoint transfer-endpoint-pc" title="PC" aria-label="PC">
+              <svg class="deck-icon" width="14" height="14"><use href="#icon-pc"/></svg>
+            </span>
+            <div class="transfer-track">
+              <div class="transfer-bar" style="width: 0%;"></div>
+            </div>
+            <span class="transfer-endpoint transfer-endpoint-phone" title="Phone" aria-label="Phone">
+              <svg class="deck-icon" width="14" height="14"><use href="#icon-phone"/></svg>
+            </span>
           </div>
           <div class="transfer-footer-row">
             <span class="transfer-status">Uploading to PC...</span>
-            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
+            <div class="transfer-footer-actions">
               <span class="transfer-speed">-- MB/s</span>
-              <button class="neo-btn transfer-upgrade-btn" data-transfer-action="go-uncapped" style="display: none; height: 26px; font-size: 0.65rem; padding: 2px 8px; font-weight: 800;" title="Free transfers cap at 10 MB/s — Unlock Uncapped Wi-Fi">
-                <span>10 MB/s Cap · Go Uncapped</span>
+              <button type="button" class="transfer-speed-toggle transfer-upgrade-btn" data-transfer-action="go-uncapped" style="display: none;" title="Currently capped at 10 MB/s (Free) — Tap Faster to unlock uncapped Wi-Fi">
+                <span class="tst-seg tst-free">10 MB/s</span>
+                <span class="tst-seg tst-pro"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Faster · PRO</span></span>
               </button>
               <button class="neo-btn btn-lime" data-transfer-action="open-phone" style="display: none; height: 26px; font-size: 0.65rem; padding: 2px 8px; font-weight: 800;" title="Open in Phone File Manager">
                 <svg class="deck-icon" width="12" height="12"><use href="#icon-phone"/></svg>
@@ -2349,7 +2364,6 @@
               <span class="card-dot dot-pink"></span>
               <span class="card-title-text">Media Playback</span>
             </div>
-            <span class="mini-status-chip">AUDIO</span>
           </div>
           <div class="media-deck">
             <button class="media-deck-btn" data-media="prev" title="Previous Track">
@@ -2399,7 +2413,6 @@
               <span class="card-dot dot-lime"></span>
               <span class="card-title-text">Prefer Zero-Setup Native App?</span>
             </div>
-            <span class="mini-status-chip">ANDROID APK</span>
           </div>
           <p style="font-size: 0.74rem; color: var(--text-secondary); margin: 4px 0 12px 0; line-height: 1.4;">
             Using an Android device? The native PCDeck APK provides direct 40ms WASAPI microphone audio and hardware camera capture with zero browser security prompts.
@@ -2498,7 +2511,6 @@
               <span class="card-dot dot-lime"></span>
               <span class="card-title-text">Controls</span>
             </div>
-            <span class="mini-status-chip">INPUT</span>
           </div>
 
           <div class="setting-item">
@@ -2564,7 +2576,6 @@
               <span class="card-dot dot-cyan"></span>
               <span class="card-title-text">Display</span>
             </div>
-            <span class="mini-status-chip">VIEWPORT</span>
           </div>
 
           <div class="setting-item">
@@ -2632,7 +2643,6 @@
               <span class="card-dot dot-cyan"></span>
               <span class="card-title-text">Appearance &amp; Themes</span>
             </div>
-            <span class="mini-status-chip">THEMES</span>
           </div>
 
           <div class="setting-item">
@@ -2659,7 +2669,6 @@
               <span class="card-dot dot-yellow"></span>
               <span class="card-title-text">Performance</span>
             </div>
-            <span class="mini-status-chip">STREAM</span>
           </div>
 
           <div class="setting-item">
@@ -2769,7 +2778,6 @@
               <span class="card-dot dot-cyan"></span>
               <span class="card-title-text">Suggestions, Complaints &amp; Feedback</span>
             </div>
-            <span class="mini-status-chip" style="color: var(--brand-emerald-text, #10b981); border-color: var(--brand-emerald-border, rgba(16, 185, 129, 0.35));">DEVELOPER DIRECT</span>
           </div>
 
           <p style="font-size: 0.72rem; color: var(--text-muted); margin: 6px 0 12px; line-height: 1.45;">
@@ -3072,76 +3080,78 @@
 
   <div id="pro-upgrade-modal" class="modal-backdrop pro-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pro-modal-title" aria-describedby="pro-modal-subtitle">
     <div class="modal-card pro-modal-card">
-      <div class="pro-modal-topbar">
-        <span class="pro-modal-badge">PCDECK PRO</span>
-        <button type="button" id="modal-btn-close-pro-top" class="pro-modal-close" aria-label="Close upgrade dialog" title="Close">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+      <div class="pro-modal-scroll">
+        <div class="pro-modal-topbar">
+          <span class="pro-modal-badge">PCDeck Pro</span>
+          <button type="button" id="modal-btn-close-pro-top" class="pro-modal-close" aria-label="Close upgrade dialog" title="Close">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+
+        <div class="pro-modal-header">
+          <h2 id="pro-modal-title" class="pro-modal-title">Unlock the full PCDeck experience.</h2>
+          <p id="pro-modal-subtitle" class="pro-modal-sub">Get more performance, better quality and additional control.</p>
+        </div>
+
+        <div class="pro-price-block">
+          <div class="pro-price-row">
+            <div id="pro-modal-price-amount" class="pro-price-amount">$4.99</div>
+          </div>
+          <div class="pro-price-terms">One-time payment &middot; Lifetime access &middot; No subscription</div>
+          <div id="pro-price-local-note" class="pro-price-local">Tax &amp; local currency applied automatically at checkout</div>
+        </div>
+
+        <div class="pro-visual-grid" aria-label="Free vs Pro comparison">
+          <div class="pro-compare-header" aria-hidden="true">
+            <span class="pro-col-feature">Feature</span>
+            <span class="pro-col-free">Free</span>
+            <span class="pro-col-pro">PRO UNLOCK</span>
+          </div>
+          <div class="pro-compare-row" data-pro-feature="fps">
+            <span class="pro-compare-label">Screen mirroring</span>
+            <span class="pro-compare-free">30 FPS</span>
+            <span class="pro-compare-pro">60 / 120 FPS</span>
+          </div>
+          <div class="pro-compare-row" data-pro-feature="cam">
+            <span class="pro-compare-label">Webcam</span>
+            <span class="pro-compare-free">720p</span>
+            <span class="pro-compare-pro">1080p 60 FPS</span>
+          </div>
+          <div class="pro-compare-row" data-pro-feature="transfer">
+            <span class="pro-compare-label">File transfer</span>
+            <span class="pro-compare-free">10 MB/s</span>
+            <span class="pro-compare-pro">Uncapped Wi-Fi</span>
+          </div>
+          <div class="pro-compare-row" data-pro-feature="customize">
+            <span class="pro-compare-label">Customization</span>
+            <span class="pro-compare-free">Default theme</span>
+            <span class="pro-compare-pro">Themes, HUD &amp; Macros</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sticky Footer: Primary CTA always visible without scrolling -->
+      <div class="pro-modal-footer">
+        <button type="button" id="modal-btn-buy-pro" class="pro-action-btn-main">
+          <span id="modal-btn-buy-pro-text">Unlock Lifetime Pro — $4.99</span>
         </button>
-      </div>
 
-      <div class="pro-modal-header">
-        <h2 id="pro-modal-title" class="pro-modal-title">Unlock the full PCDeck experience.</h2>
-        <p id="pro-modal-subtitle" class="pro-modal-sub">Get more performance, better quality and additional control.</p>
-      </div>
-
-      <div class="pro-price-block">
-        <div class="pro-price-amount">$4.99</div>
-        <div class="pro-price-terms">One-time payment &middot; Lifetime access &middot; No subscription</div>
-        <div class="pro-price-local">Regional pricing &amp; local currency applied automatically at checkout</div>
-      </div>
-
-      <div class="pro-visual-grid" aria-label="Free vs Pro comparison">
-        <div class="pro-compare-header" aria-hidden="true">
-          <span class="pro-col-feature">Feature</span>
-          <span class="pro-col-free">Free</span>
-          <span class="pro-col-pro">PRO UNLOCK</span>
+        <div id="modal-preview-controls" class="pro-secondary-actions">
+          <button type="button" id="modal-btn-try-pro" class="pro-secondary-link">
+            Try Pro Free (3 min)
+          </button>
+          <button type="button" id="modal-btn-preview-aero" class="pro-secondary-link">
+            Try Frutiger Aero (3 min)
+          </button>
+          <button type="button" id="btn-toggle-pro-key-entry" class="pro-secondary-link">
+            Enter license key
+          </button>
         </div>
-        <div class="pro-compare-row" data-pro-feature="fps">
-          <span class="pro-compare-label">Screen mirroring</span>
-          <span class="pro-compare-free">30 FPS</span>
-          <span class="pro-compare-pro">60 / 120 FPS <span class="pro-row-tag">PRO</span></span>
-        </div>
-        <div class="pro-compare-row" data-pro-feature="cam">
-          <span class="pro-compare-label">Webcam</span>
-          <span class="pro-compare-free">720p</span>
-          <span class="pro-compare-pro">1080p 60 FPS <span class="pro-row-tag">PRO</span></span>
-        </div>
-        <div class="pro-compare-row" data-pro-feature="transfer">
-          <span class="pro-compare-label">File transfer</span>
-          <span class="pro-compare-free">10 MB/s</span>
-          <span class="pro-compare-pro">Uncapped Wi-Fi <span class="pro-row-tag">PRO</span></span>
-        </div>
-        <div class="pro-compare-row" data-pro-feature="customize">
-          <span class="pro-compare-label">Customization</span>
-          <span class="pro-compare-free">Default theme</span>
-          <span class="pro-compare-pro">Themes, HUD &amp; Macro Deck <span class="pro-row-tag">PRO</span></span>
-        </div>
-      </div>
 
-      <!-- Primary Purchase Action -->
-      <button type="button" id="modal-btn-buy-pro" class="pro-action-btn-main">
-        <span id="modal-btn-buy-pro-text">Unlock Lifetime Pro — $4.99</span>
-      </button>
+        <div class="pro-trust-line">
+          One key unlocks PC + Phone &middot; Works offline &middot; Instant license key
+        </div>
 
-      <!-- Secondary Actions -->
-      <div id="modal-preview-controls" class="pro-secondary-actions">
-        <button type="button" id="modal-btn-try-pro" class="pro-secondary-link">
-          Try Pro Free (3 min)
-        </button>
-        <button type="button" id="modal-btn-preview-aero" class="pro-secondary-link">
-          Try Frutiger Aero (3 min)
-        </button>
-      </div>
-
-      <div class="pro-trust-line">
-        Pay once, keep forever &middot; Works offline &middot; Instant license key
-      </div>
-
-      <!-- Collapsible License Key Entry -->
-      <div class="pro-key-section">
-        <button type="button" id="btn-toggle-pro-key-entry" class="pro-secondary-link">
-          Already bought Pro? Enter license key
-        </button>
         <div id="pro-key-entry-panel" class="pro-key-entry-panel" style="display: none;">
           <label for="modal-pro-key-input" class="pro-key-input-label">Enter license key</label>
           <div class="pro-key-input-box">
@@ -3149,10 +3159,10 @@
             <button type="button" id="modal-btn-activate-key" class="neo-btn btn-lime pro-key-activate-btn">Activate</button>
           </div>
         </div>
-      </div>
 
-      <!-- Hidden legacy close hook retained for backward DOM compatibility -->
-      <button type="button" id="modal-btn-close-pro" hidden tabindex="-1" aria-hidden="true" style="display: none;">Close</button>
+        <!-- Hidden legacy close hook retained for backward DOM compatibility -->
+        <button type="button" id="modal-btn-close-pro" hidden tabindex="-1" aria-hidden="true" style="display: none;">Close</button>
+      </div>
     </div>
   </div>
 
@@ -3482,7 +3492,7 @@
       
       <!-- Video Container with Overlays -->
       <div class="media-video-container" id="media-video-container">
-        <video id="media-stream-video" playsinline preload="metadata">
+        <video id="media-stream-video" playsinline preload="auto">
           <track id="media-stream-track" kind="subtitles" srclang="en" label="Subtitles" default>
         </video>
 
@@ -3538,6 +3548,9 @@
           <button type="button" id="btn-media-open-external-overlay" class="media-overlay-fallback-btn" style="display: none;">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
             <span>Open in VLC / External Player</span>
+          </button>
+          <button type="button" id="btn-media-close-overlay" class="media-overlay-fallback-btn" style="background: rgba(255,255,255,0.12); color: #f8fafc; border-color: rgba(255,255,255,0.28); box-shadow: none;">
+            <span>Close Player</span>
           </button>
         </div>
 

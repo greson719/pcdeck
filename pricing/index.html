@@ -359,7 +359,7 @@
 <main id="main">
   <div class="shell lede-block">
     <h1>Simple, Honest Pricing</h1>
-    <p class="sub">All core control and streaming features are 100% free with no ads or account lockouts. Pro is an optional one-time \$4.99 lifetime unlock for power users.</p>
+    <p class="sub">All core control and streaming features are 100% free with no ads or account lockouts. Pro is an optional one-time $4.99 lifetime unlock for power users.</p>
     <p class="updated tag">Zero Subscriptions · 100% Local Wi-Fi · Instant Activation</p>
   </div>
 
@@ -415,9 +415,11 @@
         <span class="pricing-badge">Lifetime Access</span>
         <h2 class="plan-name">PCDeck Pro</h2>
         <div class="plan-sub">High-refresh streaming and advanced customization for power users.</div>
-        <div class="plan-price">
-          <span class="amount">$4.99</span>
-          <span class="term">One-time / No subscription</span>
+        <div class="plan-price" style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <div>
+            <span class="amount" data-pro-price>$4.99</span>
+            <span class="term">One-time / No subscription</span>
+          </div>
         </div>
         <ul class="plan-features">
           <li>
@@ -453,8 +455,8 @@
             <span>Direct Solo-Developer Priority Support</span>
           </li>
         </ul>
-        <a href="https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&amp;redirect_url=https://getpcdeck.com/thank-you/&amp;singlePage=true&amp;showDiscounts=false" target="_blank" rel="noopener" class="btn-block btn-primary">Unlock Pro Lifetime — $4.99</a>
-        <p style="font-size: 12.5px; color: var(--muted); text-align: center; margin-top: 10px; margin-bottom: 0;">Pay once, own forever · Instant license key · Regional pricing &amp; local currency (Cards, Apple Pay, Google Pay, UPI, Pix) applied automatically at Dodo Payments checkout.</p>
+        <a href="https://checkout.dodopayments.com/buy/pdt_0Np7oiRe7Art1gb9IAx8K?quantity=1&amp;redirect_url=https://getpcdeck.com/thank-you/&amp;singlePage=true&amp;showDiscounts=false" target="_blank" rel="noopener" class="btn-block btn-primary" data-pro-cta="hero">Unlock Pro Lifetime — $4.99</a>
+        <p data-pro-note style="font-size: 12.5px; color: var(--muted); text-align: center; margin-top: 10px; margin-bottom: 0;">Pay once, own forever · Instant license key · Tax &amp; local currency (Cards, Apple Pay, Google Pay, UPI, Pix) applied automatically at Dodo Payments checkout.</p>
       </div>
     </div>
 
@@ -547,7 +549,7 @@
         </div>
         <div class="faq-item">
           <h3>How much does Pro cost in my local currency?</h3>
-          <p>The base price is $4.99 USD. When you visit Dodo Payments checkout, regional pricing is automatically applied and your exact total is shown in your local currency (such as EUR, GBP, BRL, INR, IDR, CAD, AUD) with local payment methods.</p>
+          <p>The base price is $4.99 USD. When you visit Dodo Payments checkout, your exact total is shown automatically in your local currency (such as EUR, GBP, BRL, INR, IDR, CAD, AUD) with local payment methods.</p>
         </div>
         <div class="faq-item">
           <h3>What payment methods are supported?</h3>
@@ -627,6 +629,7 @@
   }
 })();
 </script>
+<script defer src="/pricing_local.js?v=2.8.1.10"></script>
 <script defer src=/va.js></script>
 </body>
 </html>

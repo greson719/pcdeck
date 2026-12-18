@@ -16,11 +16,13 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
 DIST_DIR = ROOT_DIR / "dist"
+ONEDIR_STAGE_DIR = DIST_DIR / "msix_stage" / "PCDeck"
 LAYOUT_DIR = DIST_DIR / "msix_layout"
 MANIFEST_PATH = LAYOUT_DIR / "AppxManifest.xml"
 OUTPUT_MSIX = DIST_DIR / "PCDeck.msix"
 
 SDK_MAKEAPPX = ROOT_DIR / "build_tools" / "msix_sdk" / "makeappx.exe"
+PRESERVED_LAYOUT_ENTRIES = {"Assets", "AppxManifest.xml"}
 
 def compute_sha256(filepath: Path) -> str:
     h = hashlib.sha256()
@@ -29,16 +31,37 @@ def compute_sha256(filepath: Path) -> str:
             h.update(chunk)
     return h.hexdigest().upper()
 
-def sync_exe():
-    src_exe = DIST_DIR / "PCDeck.exe"
-    dst_exe = LAYOUT_DIR / "PCDeck.exe"
-    if not src_exe.exists():
-        print(f"[ERROR] Source executable not found: {src_exe}")
+def sync_onedir_payload():
+    """Sync PyInstaller --onedir payload (PCDeck.exe + _internal/) into dist/msix_layout."""
+    src_exe = ONEDIR_STAGE_DIR / "PCDeck.exe"
+    src_internal = ONEDIR_STAGE_DIR / "_internal"
+    if not src_exe.exists() or not src_internal.is_dir():
+        print(f"[ERROR] --onedir MSIX payload not found at {ONEDIR_STAGE_DIR}")
+        print("        Run 'python build_exe.py --target onedir' first.")
         sys.exit(1)
-    if not dst_exe.exists() or src_exe.stat().st_mtime > dst_exe.stat().st_mtime:
-        print(f"[*] Syncing updated PCDeck.exe to msix_layout...")
-        shutil.copy2(src_exe, dst_exe)
-    print(f"[+] Payload EXE verified: {dst_exe.name} ({dst_exe.stat().st_size:,} bytes)")
+
+    LAYOUT_DIR.mkdir(parents=True, exist_ok=True)
+    # Remove previous payload files (old --onefile exe, stale _internal, stale [Content_Types].xml)
+    for entry in list(LAYOUT_DIR.iterdir()):
+        if entry.name in PRESERVED_LAYOUT_ENTRIES:
+            continue
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+    dst_exe = LAYOUT_DIR / "PCDeck.exe"
+    dst_internal = LAYOUT_DIR / "_internal"
+    print(f"[*] Syncing --onedir payload from {ONEDIR_STAGE_DIR} -> {LAYOUT_DIR}...")
+    shutil.copy2(src_exe, dst_exe)
+    shutil.copytree(src_internal, dst_internal)
+
+    internal_files = [p for p in dst_internal.rglob("*") if p.is_file()]
+    total_bytes = dst_exe.stat().st_size + sum(p.stat().st_size for p in internal_files)
+    print(
+        f"[+] Payload verified: {dst_exe.name} ({dst_exe.stat().st_size:,} bytes) + "
+        f"_internal/ ({len(internal_files)} files, {total_bytes / (1024 * 1024):.2f} MB total)"
+    )
 
 def update_manifest(identity_name: str = None, publisher: str = None, publisher_display: str = None, version: str = None):
     if not MANIFEST_PATH.exists():
@@ -152,11 +175,11 @@ def main():
     parser.add_argument("--identity-name", default="GresonParichha.PCDeck", help="Package Identity Name from Partner Center")
     parser.add_argument("--publisher", default="CN=EE1A7F1B-8959-4B69-B895-5E5FF21E385E", help="Publisher string from Partner Center")
     parser.add_argument("--publisher-display-name", default="Greson Parichha", help="Publisher Display Name (default: Greson Parichha)")
-    parser.add_argument("--version", default="2.8.1.0", help="App version string (e.g. 2.8.1.0)")
+    parser.add_argument("--version", default=None, help="Optional App version string override (e.g. 2.8.2.0)")
     parser.add_argument("--unsigned", action="store_true", help="Do not sign PCDeck.msix (keep unsigned for Partner Center)")
     args = parser.parse_args()
 
-    sync_exe()
+    sync_onedir_payload()
     update_manifest(
         identity_name=args.identity_name,
         publisher=args.publisher,

@@ -144,3 +144,35 @@ def test_thank_you_redirect_and_play_flavor_defaults():
     assert "redirect_url=https://getpcdeck.com/thank-you/" in (root / "pricing" / "index.html").read_text(encoding="utf-8")
     flavor = (root / "android_app" / "src" / "com" / "pcdeck" / "app" / "BuildFlavor.java").read_text(encoding="utf-8")
     assert "IS_PLAY_STORE_BUILD = false" in flavor
+
+
+def test_native_country_pricing_matches_dodo_and_website_synced():
+    from server.license_manager import get_native_pro_pricing
+
+    assert get_native_pro_pricing("IN")["price_display"] == "₹199"
+    assert get_native_pro_pricing("IN")["currency"] == "INR"
+    assert "UPI" in get_native_pro_pricing("IN")["note"]
+    assert get_native_pro_pricing("BR")["price_display"] == "R$14.90"
+    assert "Pix" in get_native_pro_pricing("BR")["note"]
+    assert get_native_pro_pricing("DE")["price_display"] == "€4.99"
+    assert get_native_pro_pricing("GB")["price_display"] == "£3.99"
+    assert get_native_pro_pricing("ID")["price_display"] == "Rp 39,000"
+    assert get_native_pro_pricing("US")["price_display"] == "$4.99"
+    vn = get_native_pro_pricing("VN")
+    assert vn["price_display"] == "~$2.49" and vn["ppp_pct"] == 50 and vn["exact"] is False
+    my = get_native_pro_pricing("MY")
+    assert my["price_display"] == "~$1.49" and my["ppp_pct"] == 30
+
+    root = Path(__file__).resolve().parent.parent
+    js_src = (root / "static" / "pricing_local.js").read_text(encoding="utf-8")
+    assert (root / "pricing_local.js").read_text(encoding="utf-8") == js_src
+    assert (root / "website" / "pricing_local.js").read_text(encoding="utf-8") == js_src
+    for rel in ("pricing/index.html", "de/pricing/index.html", "es/pricing/index.html", "fr/pricing/index.html", "pt/pricing/index.html", "index.html", "download/index.html"):
+        assert "pricing_local.js" in (root / rel).read_text(encoding="utf-8")
+
+
+def test_ping_includes_country_code(client):
+    res = client.get("/api/ping")
+    assert res.status_code == 200
+    country = res.json().get("country", "")
+    assert isinstance(country, str) and len(country) == 2 and country.isalpha()

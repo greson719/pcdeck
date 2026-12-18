@@ -828,11 +828,11 @@ class TrackClientAndSetTokenMiddleware:
         should_check_cookie = path_lower in ("/", "/connect", "/connect/") and is_origin_allowed(request.headers, client_ip)
         is_html_entry = path_lower in ("/", "/connect", "/connect/")
         is_versioned_static = (
-            path_lower in ("/app.js", "/style.css", "/jsqr.js", "/audio-worklet-processor.js", "/audio-player-processor.js", "/mic-processor.js")
+            path_lower in ("/app.js", "/style.css", "/jsqr.js", "/pricing_local.js", "/audio-worklet-processor.js", "/audio-player-processor.js", "/mic-processor.js")
             and bool(request.query_params.get("v"))
         )
         is_unversioned_static = (
-            path_lower in ("/app.js", "/style.css", "/jsqr.js")
+            path_lower in ("/app.js", "/style.css", "/jsqr.js", "/pricing_local.js", "/manifest.json")
             and not bool(request.query_params.get("v"))
         )
         should_cache_img = path_lower.endswith((".webp", ".png", ".ico"))
@@ -1502,6 +1502,21 @@ def set_pro_client(active: bool):
     broadcast_pro_status(active)
 
 
+def _get_host_country_code() -> str:
+    global _HOST_COUNTRY_CODE
+    if _HOST_COUNTRY_CODE:
+        return _HOST_COUNTRY_CODE
+    try:
+        from server.license_manager import detect_system_country_code
+        _HOST_COUNTRY_CODE = detect_system_country_code()
+    except Exception:
+        _HOST_COUNTRY_CODE = "US"
+    return _HOST_COUNTRY_CODE
+
+
+_HOST_COUNTRY_CODE = ""
+
+
 @app.get("/api/ping")
 async def get_ping(request: Request):
     """Ultra-fast instant health-check endpoint for parallel HTTP subnet scanning."""
@@ -1520,6 +1535,7 @@ async def get_ping(request: Request):
         "token": get_pairing_token() if origin_ok else "",
         "pro_active": _has_permanent_pro_license(),
         "preview_remaining_sec": get_pro_preview_remaining_seconds() if origin_ok else 0,
+        "country": _get_host_country_code(),
     }
 
 
@@ -1543,6 +1559,7 @@ async def get_info():
         "clients_connected": get_unique_client_count(),
         "pro_active": _has_permanent_pro_license(),
         "preview_remaining_sec": get_pro_preview_remaining_seconds(),
+        "country": _get_host_country_code(),
         "network": net_health,
         "screen": {
             "width": mon["width"],
@@ -2265,6 +2282,7 @@ async def _stream_file_slice(
     length: int,
     chunk_size: int = 65536,
     client_ip: str = "",
+    is_media_stream: bool = False,
 ):
     """Stream an exact byte slice with slow-start warmup + per-IP TX pacing to prevent Wi-Fi bufferbloat."""
     remaining = max(0, int(length))
@@ -2283,9 +2301,9 @@ async def _stream_file_slice(
                     pacer.active >= 2 or pacer.extra_delay > 0.006 or _is_constrained_wifi_link()
                 )
                 if not pacer.is_local and chunk_idx == 1:
-                    effective_chunk = min(chunk_size, 8192)
+                    effective_chunk = min(chunk_size, 16384 if is_media_stream else 8192)
                 elif constrained:
-                    effective_chunk = min(chunk_size, 16384)
+                    effective_chunk = min(chunk_size, 32768 if is_media_stream else 16384)
                 else:
                     effective_chunk = chunk_size
                 to_read = effective_chunk if remaining > effective_chunk else remaining
@@ -2301,8 +2319,14 @@ async def _stream_file_slice(
                         pacer.extra_delay = max(0.0, pacer.extra_delay - 0.002)
 
                     if chunk_idx == 1:
-                        # Send first small 8 KB segment immediately to wake 802.11 PSM without delay
+                        # Send first small segment immediately to wake 802.11 PSM without delay
                         target_gap = 0.0
+                    elif is_media_stream:
+                        # Media playback needs sustained bitrate (~2-6 MB/s) without stalling short MP4 clips
+                        if chunk_idx <= 4:
+                            target_gap = (0.006 if constrained else 0.002) + pacer.extra_delay
+                        else:
+                            target_gap = (0.002 if constrained else 0.0005) + pacer.extra_delay
                     elif chunk_idx <= 12:
                         # Gentle ~350ms slow-start warmup so initial ACKs return before SO_SNDBUF fills
                         target_gap = (0.032 if constrained else 0.008) + pacer.extra_delay
@@ -2329,9 +2353,10 @@ async def _stream_file_slice(
                 await free_limiter.pace(len(buf))
                 if not pacer.is_local and send_elapsed > 0.030:
                     now_post = time.monotonic()
-                    pacer.backoff_until = now_post + 2.5
+                    pacer.backoff_until = now_post + (1.5 if is_media_stream else 2.5)
                     pacer.last_decay = now_post
-                    pacer.extra_delay = min(0.045, pacer.extra_delay + 0.006)
+                    max_extra = 0.015 if is_media_stream else 0.045
+                    pacer.extra_delay = min(max_extra, pacer.extra_delay + 0.004)
 
                 if remaining > 0 and pacer.is_local:
                     await asyncio.sleep(0)
@@ -2484,15 +2509,22 @@ async def stream_media_file(
             start, end, satisfiable = _parse_range(range_header, file_size)
             if not satisfiable:
                 return Response(status_code=416, headers={**media_headers, "Content-Range": f"bytes */{file_size}"})
-            # Cap open-ended video Range probes (bytes=start-) to 2MB windows to prevent USB Wi-Fi dongle TX bufferbloat
+            # Allow short clips (<=24 MB) to buffer cleanly in one slice; cap larger videos at 8 MB windows
             open_ended = bool(re.match(r"bytes=\d+-\s*$", range_header.strip(), re.I))
-            max_slice = 2 * 1024 * 1024
+            max_slice = 24 * 1024 * 1024 if file_size <= 24 * 1024 * 1024 else 8 * 1024 * 1024
             if open_ended and (end - start + 1) > max_slice:
                 end = min(file_size - 1, start + max_slice - 1)
             content_length = (end - start) + 1
             client_ip = request.client.host if request.client else ""
             return StreamingResponse(
-                _stream_file_slice(target_path, start, content_length, chunk_size=65536, client_ip=client_ip),
+                _stream_file_slice(
+                    target_path,
+                    start,
+                    content_length,
+                    chunk_size=65536,
+                    client_ip=client_ip,
+                    is_media_stream=True,
+                ),
                 status_code=206,
                 media_type=media_type,
                 headers={
@@ -4438,14 +4470,15 @@ async def websocket_screen_endpoint(websocket: WebSocket):
     in_flight_count = 0
     max_in_flight = 2 if streamer.fps_limit >= 60 else 1
     last_ack_time = time.time()
+    last_sent_time = time.time() if initial_jpeg else 0.0
+    last_direct_send_time = last_sent_time
 
     cur_max_in_flight = max_in_flight
 
     async def send_frames():
-        nonlocal client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight
+        nonlocal client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight, last_sent_time
         last_sent_id = -1
         last_keepalive_at = time.time()
-        last_sent_time = time.time()
         while True:
             try:
                 if is_paused:
@@ -4542,7 +4575,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                 break
 
     async def receive_cmds():
-        nonlocal is_paused, client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight
+        nonlocal is_paused, client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight, last_sent_time, last_direct_send_time
         try:
             while True:
                 msg = await websocket.receive()
@@ -4566,21 +4599,30 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     if in_flight_count < cur_max:
                         client_ready_event.set()
                 elif data == "req_frame" or data == "refresh":
-                    client_ready_event.set()
-                    in_flight_count = 0
-                    last_ack_time = time.time()
                     is_paused = False
                     streamer.resume_consumer(client_key)
                     if wifi_latency_manager:
                         wifi_latency_manager.acquire_streaming_mode(ws_client_id)
-                    f_jpeg, _ = streamer.get_latest_frame()
-                    if not f_jpeg:
-                        try:
-                            f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
-                        except Exception:
-                            pass
-                    if f_jpeg:
-                        await safe_send_bytes(f_jpeg)
+                    now_ts = time.time()
+                    # Avoid bypassing flow control or flooding duplicate full JPEGs over slow 2.4 GHz Wi-Fi
+                    if (now_ts - last_ack_time) > 0.35 or in_flight_count == 0:
+                        in_flight_count = 0
+                        last_ack_time = now_ts
+                        client_ready_event.set()
+                    congested = bool(wifi_latency_manager and wifi_latency_manager.is_transport_congested(websocket, max_buffered_bytes=131072))
+                    if not congested and (now_ts - last_direct_send_time) > 0.9:
+                        f_jpeg, _ = streamer.get_latest_frame()
+                        if not f_jpeg:
+                            try:
+                                f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
+                            except Exception:
+                                pass
+                        if f_jpeg:
+                            last_direct_send_time = now_ts
+                            last_sent_time = now_ts
+                            await safe_send_bytes(f_jpeg)
+                    else:
+                        frame_event.set()
                 elif data == "pause":
                     is_paused = True
                     streamer.pause_consumer(client_key)
@@ -4588,21 +4630,29 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                         wifi_latency_manager.release_streaming_mode(ws_client_id)
                     print("[ScreenStreamer] Client switched tab -> Screen stream PAUSED (0% Wi-Fi load)", flush=True)
                 elif data == "resume":
+                    was_paused = is_paused
                     is_paused = False
+                    now_ts = time.time()
                     in_flight_count = 0
-                    last_ack_time = time.time()
+                    last_ack_time = now_ts
                     streamer.resume_consumer(client_key)
                     if wifi_latency_manager:
                         wifi_latency_manager.acquire_streaming_mode(ws_client_id)
                     client_ready_event.set()
-                    f_jpeg, _ = streamer.get_latest_frame()
-                    if not f_jpeg:
-                        try:
-                            f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
-                        except Exception:
-                            pass
-                    if f_jpeg:
-                        await safe_send_bytes(f_jpeg)
+                    congested = bool(wifi_latency_manager and wifi_latency_manager.is_transport_congested(websocket, max_buffered_bytes=131072))
+                    if was_paused or (not congested and (now_ts - last_direct_send_time) > 0.9):
+                        f_jpeg, _ = streamer.get_latest_frame()
+                        if not f_jpeg:
+                            try:
+                                f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
+                            except Exception:
+                                pass
+                        if f_jpeg:
+                            last_direct_send_time = now_ts
+                            last_sent_time = now_ts
+                            await safe_send_bytes(f_jpeg)
+                    else:
+                        frame_event.set()
                     print("[ScreenStreamer] Client focused screen tab -> Screen stream RESUMED", flush=True)
                 elif data.startswith("lat,"):
                     parts = data.split(",")
@@ -4717,7 +4767,7 @@ async def websocket_audio_endpoint(websocket: WebSocket):
                         transport = getattr(websocket, "_transport", None)
                         if transport and hasattr(transport, "get_write_buffer_size"):
                             try:
-                                if transport.get_write_buffer_size() > 65536:
+                                if transport.get_write_buffer_size() > 131072:
                                     # Drop backlogged chunk to preserve real-time low latency if socket blocked
                                     continue
                             except Exception:

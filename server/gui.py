@@ -246,7 +246,10 @@ from PIL import Image, ImageTk
 import qrcode
 import uvicorn
 
-from server.license_manager import verify_license, activate_license_online, save_license
+from server.license_manager import verify_license, activate_license_online, save_license, get_native_pro_pricing
+
+_NATIVE_PRO_INFO = get_native_pro_pricing()
+_NATIVE_PRO_BTN_TEXT = f"Upgrade to Pro ({_NATIVE_PRO_INFO['price_display']})"
 
 def load_pc_license() -> dict:
     return verify_license()
@@ -2847,7 +2850,7 @@ class PCDeckProGUI:
 
         self.lic_btn = CTkModernButton(
             lic_row1,
-            text="Manage Pro" if self.is_pc_pro else "Upgrade to Pro ($4.99)",
+            text="Manage Pro" if self.is_pc_pro else _NATIVE_PRO_BTN_TEXT,
             font=F_BUTTON,
             fg="#ffd700" if self.is_pc_pro else "#000000",
             bg=self.c_surface_3 if self.is_pc_pro else "#eab308",
@@ -4402,9 +4405,14 @@ class PCDeckProGUI:
             bg=C_SURFACE,
         ).pack(anchor="w", pady=(2, 8))
 
+        native_pricing = get_native_pro_pricing()
+        price_disp = native_pricing["price_display"]
         tk.Label(
             pad,
-            text="Pay once: $4.99 — No subscriptions, no ads, free updates forever.\nEnables 60/120 FPS screen streaming, 1080p 60fps webcam, uncapped LAN transfers, and custom themes across all devices.",
+            text=(
+                f"Pay once: {price_disp} (tax incl.) — No subscriptions, no ads, free updates forever.\n"
+                "Enables 60/120 FPS screen streaming, 1080p 60fps webcam, uncapped LAN transfers, and custom themes across all devices."
+            ),
             font=F_SMALL,
             fg=C_TEXT_DIM,
             bg=C_SURFACE,
@@ -4508,7 +4516,7 @@ class PCDeckProGUI:
 
         tk.Button(
             btn_row,
-            text="Get Pro ($4.99)",
+            text=f"Get Pro ({price_disp})",
             font=F_BODY_STRONG,
             fg=C_TEXT,
             bg=C_SURFACE_3,
@@ -4519,37 +4527,16 @@ class PCDeckProGUI:
             command=lambda: open_url_in_browser(DODO_CHECKOUT_URL),
         ).pack(side="right", padx=(6, 0))
 
-        # Regional PPP check for developing / non-Western markets
-        show_ppp = True
-        try:
-            if sys.platform == "win32":
-                import ctypes
-                geo = ctypes.windll.kernel32.GetUserGeoID(16)
-                buf = ctypes.create_unicode_buffer(10)
-                ctypes.windll.kernel32.GetGeoInfoW(geo, 4, buf, 10, 0)
-                code = buf.value.strip().upper()
-                western_countries = {"US", "CA", "GB", "AU", "NZ", "DE", "FR", "IT", "ES", "NL", "SE", "NO", "DK", "FI", "CH", "AT", "BE", "IE", "LU", "JP"}
-                if code in western_countries:
-                    show_ppp = False
-                elif not code:
-                    import time
-                    tz_offset_hours = -time.timezone / 3600
-                    if -10 <= tz_offset_hours <= 2 and any(z in time.tzname[0].upper() for z in ("EST", "EDT", "CST", "CDT", "MST", "MDT", "PST", "PDT", "GMT", "BST", "CET", "CEST", "WET")):
-                        show_ppp = False
-        except Exception:
-            pass
-
-        if show_ppp:
-            ppp_lbl = tk.Label(
-                pad,
-                text="Check your local price at checkout (PPP enabled) →",
-                font=(F_BODY, 8, "underline"),
-                fg=C_ACCENT,
-                bg=C_SURFACE,
-                cursor="hand2"
-            )
-            ppp_lbl.pack(pady=(8, 0))
-            ppp_lbl.bind("<Button-1>", lambda e: open_url_in_browser(DODO_CHECKOUT_URL))
+        ppp_lbl = tk.Label(
+            pad,
+            text=f"{native_pricing['note']} →",
+            font=(F_BODY, 8, "underline"),
+            fg=C_ACCENT,
+            bg=C_SURFACE,
+            cursor="hand2"
+        )
+        ppp_lbl.pack(pady=(8, 0))
+        ppp_lbl.bind("<Button-1>", lambda e: open_url_in_browser(DODO_CHECKOUT_URL))
 
         dlg.update_idletasks()
         dlg.deiconify()
@@ -4999,8 +4986,8 @@ class PCDeckProGUI:
                         if self.lic_status_lbl.cget("text") != "FREE EDITION":
                             self.lic_status_lbl.config(text="FREE EDITION", fg=C_TEXT_DIM)
                     if hasattr(self, "lic_btn") and self.lic_btn.winfo_exists():
-                        if self.lic_btn.cget("text") != "Upgrade to Pro ($4.99)":
-                            self.lic_btn.config(text="Upgrade to Pro ($4.99)", fg="#000000", bg="#eab308")
+                        if self.lic_btn.cget("text") != _NATIVE_PRO_BTN_TEXT:
+                            self.lic_btn.config(text=_NATIVE_PRO_BTN_TEXT, fg="#000000", bg="#eab308")
 
                 # 2. Dynamic Hotspot / Wi-Fi IP auto-detection (from in-memory cache)
                 latest_ip = getattr(self, "_cached_ip", getattr(self, "current_ip", LOCAL_IP))
