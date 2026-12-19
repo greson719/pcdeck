@@ -46,7 +46,7 @@
       "url": "https://getpcdeck.com/control-windows-from-android/",
       "inLanguage": "en",
       "datePublished": "2026-08-27",
-      "dateModified": "2026-09-09",
+      "dateModified": "2026-12-19",
       "author": {
         "@type": "Organization",
         "name": "PCDeck",
@@ -238,41 +238,36 @@
   <div class="shell lede-block">
     <h1>How to Control a Windows PC from Your Phone</h1>
     <p class="sub">Turn your phone into a multi-tool for Windows over local Wi-Fi: wireless mouse, keyboard, emergency monitor, audio streamer, and cable-free file manager. Zero cloud accounts required.</p>
-    <p class="updated tag">Updated September 2026 · Windows 10 &amp; 11 · Works on iPhone &amp; Android · 100% Offline LAN</p>
+    <p class="updated tag">Updated December 2026 · Windows 10 &amp; 11 · Android &amp; iPhone · 100% Offline LAN</p>
   </div>
 
   <div class="shell guide">
 
     <div class="direct-answer">
       <span class="tag">Direct Answer</span>
-      <p><strong>Yes, and you don't even need to download an app on your phone.</strong> PCDeck runs a standalone server on Windows. By scanning the QR code on your PC monitor, your phone's browser (Safari, Chrome, etc.) instantly connects over local Wi-Fi. You get full mouse control, keyboard typing, real-time desktop display viewing, audio streaming, and file transfers with zero cloud relay.</p>
+      <p>Install <strong>PCDeck</strong> on Windows 10/11 (<a href="https://apps.microsoft.com/detail/9P4BK16LBGLS?cid=site_guides" target="_blank" rel="noopener">Microsoft Store</a> or <a href="/download/">portable .exe</a>), keep both devices on the same Wi-Fi or hotspot, and scan the QR code from Android Chrome or the optional <a href="/download/android/">920 KB APK</a>. You immediately control cursor, keyboard, live screen, audio, and two-way file transfers locally.</p>
     </div>
 
-    <!-- Quick 3-Step Hero Banner -->
-    <div style="background: linear-gradient(135deg, #1b44d8 0%, #0c2675 100%); color: #fff; border-radius: 12px; padding: 22px 24px; margin: 24px 0 32px; box-shadow: 0 6px 20px rgba(27,68,216,0.18);">
-      <h2 style="color: #fff; font-size: 22px; margin: 0 0 8px;">Connect in 20 Seconds — Zero Setup</h2>
-      <p style="color: rgba(255,255,255,0.9); font-size: 14.5px; margin: 0 0 16px; line-height: 1.5;">No user account, no Bluetooth pairing, and no cloud server middleman:</p>
-      
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px;">
-        <div style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 12px 14px;">
-          <span style="color: #a5c2ff; font-family: var(--mono); font-size: 11px; font-weight: 700; display: block; margin-bottom: 3px;">STEP 1: ON YOUR PC</span>
-          <strong style="color: #fff; font-size: 13.5px; display: block; margin-bottom: 2px;">Open PCDeck</strong>
-          <span style="color: rgba(255,255,255,0.85); font-size: 12.5px; line-height: 1.4; display: block;"><a href="/#download" style="color: #fff; text-decoration: underline;">Download PCDeck.exe</a> and run it. A pairing QR code appears on your screen.</span>
-        </div>
-        <div style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 12px 14px;">
-          <span style="color: #a5c2ff; font-family: var(--mono); font-size: 11px; font-weight: 700; display: block; margin-bottom: 3px;">STEP 2: ON YOUR PHONE</span>
-          <strong style="color: #fff; font-size: 13.5px; display: block; margin-bottom: 2px;">Scan the QR Code</strong>
-          <span style="color: rgba(255,255,255,0.85); font-size: 12.5px; line-height: 1.4; display: block;">Open your phone camera (iPhone or Android) and point it at the QR code. Tap the link.</span>
-        </div>
-        <div style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 12px 14px;">
-          <span style="color: #34d399; font-family: var(--mono); font-size: 11px; font-weight: 700; display: block; margin-bottom: 3px;">STEP 3: DONE!</span>
-          <strong style="color: #fff; font-size: 13.5px; display: block; margin-bottom: 2px;">Control Immediately</strong>
-          <span style="color: rgba(255,255,255,0.85); font-size: 12.5px; line-height: 1.4; display: block;">Move the mouse, type with keyboard, view screen, or transfer files instantly!</span>
-        </div>
-      </div>
+    <figure class="guide-fig">
+      <img src="/screenshots/trackpad-phone.png" alt="Android phone controlling a Windows 10/11 PC trackpad over local Wi-Fi" width="1280" height="720" loading="lazy">
+      <figcaption>PCDeck running on Android over a local subnet — no cloud relay or user login required.</figcaption>
+    </figure>
 
-      <a href="/#download" class="btn" style="background: #fff; color: #1b44d8; font-weight: 700; font-size: 14.5px; border-color: #fff; padding: 10px 20px;">Download PCDeck for Windows (Free)</a>
-    </div>
+    <h2>Setup on Android + Windows 10/11</h2>
+    <ol class="steps">
+      <li id="step-1">
+        <b>Choose Microsoft Store or portable PCDeck.exe</b>
+        <p>The <a href="https://apps.microsoft.com/detail/9P4BK16LBGLS?cid=site_guides" target="_blank" rel="noopener">Microsoft Store build</a> is Microsoft-signed (no SmartScreen warning) and updates automatically. Portable <code>PCDeck.exe</code> works without Store access and can be verified against published SHA-256 checksums on <a href="/download/">the download page</a>.</p>
+      </li>
+      <li id="step-2">
+        <b>Pair with Android Chrome or the optional 920 KB APK</b>
+        <p>Scan the QR code to launch directly in Chrome (zero phone install), or install the optional <a href="/download/android/">PCDeck.apk (920 KB)</a> for one-tap PC discovery, native hardware microphone/webcam access, virtual Xbox gamepad support (optional ViGEmBus driver), and volume-key media control.</p>
+      </li>
+      <li id="step-3">
+        <b>Keep the link fast on home Wi-Fi or mobile hotspot</b>
+        <p>Prefer a 5 GHz router for 60 FPS screen mirroring and PC-to-phone audio. If your router is unavailable or slow, turn on Android's <em>Personal Hotspot</em>, connect your Windows PC to it, and scan the refreshed QR code — zero internet data is consumed.</p>
+      </li>
+    </ol>
 
     <h2>Everything you can do from your phone</h2>
     <table class="keys">
@@ -287,33 +282,19 @@
       </tbody>
     </table>
 
-    <h2>Two Ways to Connect: Browser vs. App</h2>
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin: 20px 0 30px;">
-      <div style="background: var(--panel); border: 2px solid var(--signal); border-radius: 8px; padding: 20px;">
-        <span style="background: var(--signal); color: #fff; font-family: var(--mono); font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; text-transform: uppercase;">Option 1 · Recommended</span>
-        <h3 style="margin: 10px 0 6px; font-size: 18px;">Instant Browser (Zero Phone Install)</h3>
-        <p style="font-size: 14px; margin: 0 0 12px; color: var(--graphite);">Works on <strong>iPhone, iPad, Android &amp; Mac</strong>. You don't have to download anything on your phone.</p>
-        <ol style="margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--ink); line-height: 1.6;">
-          <li>Download and run <a href="/#download">PCDeck.exe</a> on your PC (Free).</li>
-          <li>Scan the on-screen QR code with your phone camera.</li>
-          <li>Tap the link — your phone browser opens the complete remote controller immediately!</li>
-        </ol>
-      </div>
+    <h2>Android-to-Windows Troubleshooting</h2>
+    <ul>
+      <li><strong>Android shows "Site can't be reached" on <code>192.168.x.x:8000</code>:</strong> Confirm your Windows network profile is set to <em>Private</em> (not <em>Public</em>) and allow <code>PCDeck.exe</code> in Windows Defender Firewall. Turn off any active VPN on Android or Windows while pairing.</li>
+      <li><strong>Connected to hotspot with "No internet":</strong> Android sometimes routes local HTTP requests over cellular data when Wi-Fi reports no internet. Disable <em>Switch to mobile data</em> or temporarily toggle Airplane Mode + Wi-Fi on.</li>
+      <li><strong>Guest, campus, or hotel Wi-Fi fails to pair:</strong> Shared networks enable AP/client isolation that blocks peer-to-peer traffic. Use your phone's hotspot instead.</li>
+      <li><strong>Screen or audio disconnects when screen locks:</strong> Set PCDeck's Android battery usage to <em>Unrestricted</em> if you stream PC audio with your screen off.</li>
+    </ul>
 
-      <div style="background: var(--panel); border: 1px solid var(--grid); border-radius: 8px; padding: 20px;">
-        <span style="background: var(--grid); color: var(--ink); font-family: var(--mono); font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; text-transform: uppercase;">Option 2 · Optional</span>
-        <h3 style="margin: 10px 0 6px; font-size: 18px;">Dedicated Android App (APK)</h3>
-        <p style="font-size: 14px; margin: 0 0 12px; color: var(--graphite);">For Android users who want a permanent app icon on their home screen with hardware volume control.</p>
-        <ol style="margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--ink); line-height: 1.6;">
-          <li>Download the lightweight <a href="/#download">PCDeck.apk</a> (983 KB).</li>
-          <li>Tap your PC in the auto-discovery list.</li>
-          <li>Enjoy haptic feedback and instant auto-reconnect.</li>
-        </ol>
-      </div>
-    </div>
-
-    <h2>100% Offline: Works even without an internet connection</h2>
-    <p>PCDeck does not route data through any cloud servers. Everything runs strictly on your local Wi-Fi network. If your home internet is down or you are traveling without a router, simply turn on your phone's <strong>Personal Mobile Hotspot</strong>, connect your PC to it, and PCDeck will work with full speed and zero internet data usage.</p>
+    <h2>Frequently Asked Questions</h2>
+    <h3>Can I use Android to control Windows without a router or internet?</h3>
+    <p>Yes. Enable Android's Personal Hotspot, join it from Windows, and scan the updated QR code inside PCDeck. All control, screen, audio, and file transfer traffic stays inside the local hotspot subnet with zero internet data usage.</p>
+    <h3>Do I need the Android APK or is Chrome enough?</h3>
+    <p>Chrome covers trackpad, keyboard, 30 FPS screen mirror (60/120 FPS Pro), PC audio, and Wi-Fi file transfer with zero phone install. Grab the optional <a href="/download/android/">920 KB APK</a> when you want direct webcam/microphone streaming, gamepad gyro steering, or auto-discovery.</p>
 
     <div class="pitch" id="phone-solution">
       <h2>Get PCDeck — Free All-in-One PC Remote</h2>
@@ -388,6 +369,7 @@
 
   toggle.addEventListener("click", function (e) {
     e.stopPropagation();
+    toggleMenu();
   });
   menu.addEventListener("click", function (e) {
     if (e.target === menu) {

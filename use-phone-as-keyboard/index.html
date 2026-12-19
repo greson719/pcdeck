@@ -46,7 +46,7 @@
       "url": "https://getpcdeck.com/use-phone-as-keyboard/",
       "inLanguage": "en",
       "datePublished": "2026-08-27",
-      "dateModified": "2026-09-09",
+      "dateModified": "2026-12-19",
       "author": {
         "@type": "Organization",
         "name": "PCDeck",
@@ -238,45 +238,35 @@
   <div class="shell lede-block">
     <h1>How to Use Your Phone as a Keyboard for Windows</h1>
     <p class="sub">Whether a liquid spill killed your physical keyboard, your laptop lacks a numeric numpad, or you want to type from bed, you don't even need to download an app on your phone. Just scan a QR code and type into Windows immediately.</p>
-    <p class="updated tag">Updated September 2026 · Works on iPhone, Android &amp; iPad · 100% Free · No App Download on Phone</p>
+    <p class="updated tag">Updated December 2026 · Windows 10/11 &amp; Linux · iPhone, iPad &amp; Android · Local Wi-Fi</p>
   </div>
 
   <div class="shell guide">
 
     <div class="direct-answer">
       <span class="tag">Direct Answer</span>
-      <p><strong>Yes, and you don't even need to download an app on your phone.</strong> PCDeck runs a lightweight local server on your PC. When you launch it, a QR code appears on your screen. Point your iPhone or Android camera at the QR code, tap the link, and your mobile web browser instantly opens a full wireless keyboard and numeric keypad that types directly into Windows over your local Wi-Fi.</p>
+      <p>To type on Windows from your phone, run <strong>PCDeck</strong> on your PC and scan the pairing QR code with your iPhone or Android camera. Your mobile browser opens a remote keyboard, sticky modifier bar (<kbd>Ctrl</kbd>, <kbd>Alt</kbd>, <kbd>Shift</kbd>, <kbd>Win</kbd>), and 0-9 numpad on port <code>8000</code> — no phone app or cloud login required.</p>
     </div>
 
       <div style="margin: 22px 0; border: 1px solid var(--grid); border-radius: 10px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.05); background: var(--panel);">
         <img src="/screenshots/keyboard-numpad.png" alt="PCDeck wireless keyboard and numeric keypad" style="width: 100%; height: auto; display: block;">
       </div>
 
-    <!-- Quick 3-Step Hero Banner -->
-    <div style="background: linear-gradient(135deg, #1b44d8 0%, #0c2675 100%); color: #fff; border-radius: 12px; padding: 22px 24px; margin: 24px 0 32px; box-shadow: 0 6px 20px rgba(27,68,216,0.18);">
-      <h2 style="color: #fff; font-size: 22px; margin: 0 0 8px;">The 3-Step Instant Setup (Ready in 20 Seconds)</h2>
-      <p style="color: rgba(255,255,255,0.9); font-size: 14.5px; margin: 0 0 16px; line-height: 1.5;">No App Store downloads, no registration, and no Bluetooth pairing headaches:</p>
-      
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px;">
-        <div style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 12px 14px;">
-          <span style="color: #a5c2ff; font-family: var(--mono); font-size: 11px; font-weight: 700; display: block; margin-bottom: 3px;">STEP 1: ON YOUR PC</span>
-          <strong style="color: #fff; font-size: 13.5px; display: block; margin-bottom: 2px;">Open PCDeck</strong>
-          <span style="color: rgba(255,255,255,0.85); font-size: 12.5px; line-height: 1.4; display: block;"><a href="/#download" style="color: #fff; text-decoration: underline;">Download PCDeck.exe</a> and run it. A pairing QR code appears on your screen.</span>
-        </div>
-        <div style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 12px 14px;">
-          <span style="color: #a5c2ff; font-family: var(--mono); font-size: 11px; font-weight: 700; display: block; margin-bottom: 3px;">STEP 2: ON YOUR PHONE</span>
-          <strong style="color: #fff; font-size: 13.5px; display: block; margin-bottom: 2px;">Scan the QR Code</strong>
-          <span style="color: rgba(255,255,255,0.85); font-size: 12.5px; line-height: 1.4; display: block;">Open your normal phone camera (iPhone or Android) and point it at the QR code. Tap the link.</span>
-        </div>
-        <div style="background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 8px; padding: 12px 14px;">
-          <span style="color: #34d399; font-family: var(--mono); font-size: 11px; font-weight: 700; display: block; margin-bottom: 3px;">STEP 3: DONE!</span>
-          <strong style="color: #fff; font-size: 13.5px; display: block; margin-bottom: 2px;">Type From Phone</strong>
-          <span style="color: rgba(255,255,255,0.85); font-size: 12.5px; line-height: 1.4; display: block;">Tap the Keyboard tab. Type comfortably with your thumbs into any PC app!</span>
-        </div>
-      </div>
-
-      <a href="/#download" class="btn" style="background: #fff; color: #1b44d8; font-weight: 700; font-size: 14.5px; border-color: #fff; padding: 10px 20px;">Download PCDeck for Windows (Free)</a>
-    </div>
+    <h2>Keyboard Quick-Start (Phone Browser to Active PC Window)</h2>
+    <ol class="steps">
+      <li id="step-1">
+        <b>Launch PCDeck on Windows or Linux</b>
+        <p>Start PCDeck via the <a href="https://apps.microsoft.com/detail/9P4BK16LBGLS?cid=site_guides" target="_blank" rel="noopener">Microsoft Store</a> (no SmartScreen prompt), the <a href="/download/">portable PCDeck.exe</a>, or the <a href="/linux-install/">Linux 1-line script</a>.</p>
+      </li>
+      <li id="step-2">
+        <b>Pair over your local Wi-Fi or phone hotspot</b>
+        <p>Scan the QR code with your phone camera (or type the local URL shown in the PCDeck window directly into Chrome or Safari's address bar — never into a search engine).</p>
+      </li>
+      <li id="step-3">
+        <b>Switch to Keyboard or Numpad mode</b>
+        <p>Open the Keyboard tab and tap the input bar to raise your phone's native keyboard (supports Gboard, SwiftKey, Apple QuickType, and voice dictation), or use the dedicated numpad and F1-F12 row for spreadsheets and shortcuts.</p>
+      </li>
+    </ol>
 
     <h2>Why turn your phone into a PC keyboard?</h2>
     <p>Having a phone-based keyboard available is an immediate lifesaver in several everyday situations:</p>
@@ -308,30 +298,26 @@
       <p>Due to Windows operating system security isolation (Secure Attention Sequence / SAS), user-mode software cannot inject <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Del</kbd>. To open the Windows Task Manager directly without pressing those keys, use the shortcut <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>.</p>
     </div>
 
-    <h2>Two Ways to Connect: Browser vs. App</h2>
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin: 20px 0 30px;">
-      <div style="background: var(--panel); border: 2px solid var(--signal); border-radius: 8px; padding: 20px;">
-        <span style="background: var(--signal); color: #fff; font-family: var(--mono); font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; text-transform: uppercase;">Option 1 · Recommended</span>
-        <h3 style="margin: 10px 0 6px; font-size: 18px;">Instant Browser (Zero Phone Install)</h3>
-        <p style="font-size: 14px; margin: 0 0 12px; color: var(--graphite);">Works on <strong>iPhone, iPad, Android &amp; Mac</strong>. You don't have to download anything on your phone.</p>
-        <ol style="margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--ink); line-height: 1.6;">
-          <li>Download and run <a href="/#download">PCDeck.exe</a> on your PC (Free).</li>
-          <li>Scan the on-screen QR code with your phone camera.</li>
-          <li>Tap the link — your phone browser opens the keyboard &amp; trackpad immediately!</li>
-        </ol>
-      </div>
+    <h2>Browser vs. Optional Android App for Typing</h2>
+    <p>Both options send keystrokes directly over local Wi-Fi with identical latency and zero cloud servers:</p>
+    <ul>
+      <li><strong>Mobile Browser (Safari / Chrome / Firefox):</strong> Best for iPhone, iPad, or one-off typing — zero install on your phone. Tip: turn off auto-capitalization on your phone keyboard when typing passwords or terminal commands.</li>
+      <li><strong>Optional Android APK (<a href="/download/android/">920 KB</a>):</strong> Best for daily Android use if you want a dedicated home-screen icon, hardware volume-button media keys, and quicker reconnects without re-scanning the QR code.</li>
+    </ul>
 
-      <div style="background: var(--panel); border: 1px solid var(--grid); border-radius: 8px; padding: 20px;">
-        <span style="background: var(--grid); color: var(--ink); font-family: var(--mono); font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; text-transform: uppercase;">Option 2 · Optional</span>
-        <h3 style="margin: 10px 0 6px; font-size: 18px;">Dedicated Android App (APK)</h3>
-        <p style="font-size: 14px; margin: 0 0 12px; color: var(--graphite);">For Android users who want a permanent app icon on their home screen for everyday use.</p>
-        <ol style="margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--ink); line-height: 1.6;">
-          <li>Download the lightweight <a href="/#download">PCDeck.apk</a> (983 KB).</li>
-          <li>Tap your PC in the auto-discovery list.</li>
-          <li>Enjoy haptic feedback and instant auto-reconnect.</li>
-        </ol>
-      </div>
-    </div>
+    <h2>Keyboard Troubleshooting &amp; Practical Limits</h2>
+    <ul>
+      <li><strong>Keys do not register in Task Manager or elevated games:</strong> Windows UIPI blocks standard apps from sending input into Administrator windows. Relaunch PCDeck as Administrator if you need to type inside elevated dialogs or full-screen games.</li>
+      <li><strong>Password and PIN typing on the lock screen:</strong> User-mode desktop apps only run after login. For a broken keyboard before Windows login, see our <a href="/use-pc-without-keyboard/">Windows On-Screen Keyboard &amp; login guide</a>.</li>
+      <li><strong>Autocorrect inserting spaces or capital letters:</strong> Mobile IMEs buffer words before committing them. Switch to the raw PC key buttons for single-character shortcuts, games, or case-sensitive passwords.</li>
+      <li><strong><code>Ctrl</code>+<code>Alt</code>+<code>Del</code> is ignored:</strong> Blocked by Windows Secure Attention Sequence. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> on PCDeck's modifier bar to open Task Manager directly.</li>
+    </ul>
+
+    <h2>Common Questions</h2>
+    <h3>Does the phone numpad work in Excel and Blender?</h3>
+    <p>Yes. The dedicated 0-9 numpad sends standard numeric keypad keys alongside <kbd>+</kbd>, <kbd>-</kbd>, <kbd>*</kbd>, <kbd>/</kbd>, and <kbd>Enter</kbd>, so Excel formulas and Blender camera/view shortcuts (like Numpad 1/3/7) work directly.</p>
+    <h3>Can I paste text from my phone to my PC instead of typing key by key?</h3>
+    <p>Yes. Paste paragraphs into the Keyboard text input box and send them straight to your active Windows or Linux cursor, or use two-way <a href="/transfer-files-pc-to-android/">Wi-Fi file transfer</a> for documents.</p>
 
     <h2>Using phone voice dictation on Windows</h2>
     <p>Windows voice typing can be clunky or require downloading online language packs. With PCDeck, you can use your phone's built-in microphone button (e.g. Google Voice Typing or Apple Siri Dictation). When you speak into your phone, the speech-to-text engine converts your speech to text and PCDeck types the resulting words directly into your active Windows document, email, or chat.</p>
@@ -409,6 +395,7 @@
 
   toggle.addEventListener("click", function (e) {
     e.stopPropagation();
+    toggleMenu();
   });
   menu.addEventListener("click", function (e) {
     if (e.target === menu) {

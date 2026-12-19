@@ -44,7 +44,7 @@
       "name": "PCDeck",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Windows, Linux, SteamOS",
-      "softwareVersion": "2.8.0",
+      "softwareVersion": "2.8.1",
       "offers": {
         "@type": "Offer",
         "price": "0",
@@ -63,7 +63,7 @@
       "image": "https://getpcdeck.com/og-image.png",
       "inLanguage": "en",
       "datePublished": "2026-09-01",
-      "dateModified": "2026-10-12",
+      "dateModified": "2026-12-19",
       "author": {
         "@type": "Organization",
         "name": "PCDeck",
@@ -306,7 +306,7 @@
   <div class="shell lede-block">
     <h1>Browser PC Remote: Control Mouse &amp; Keyboard from Any Web Browser</h1>
     <p class="sub">Use any smartphone browser as a wireless mouse and keyboard for your PC. No phone apps, accounts, or cloud logins required — connect via mobile browser in seconds.</p>
-    <p class="updated tag">Updated November 2026 · No Phone App Required — Connect via Mobile Browser in Seconds · Safari, Chrome, Edge, Firefox</p>
+    <p class="updated tag">Updated December 2026 · No Phone App Required — Connect via Mobile Browser in Seconds · Safari, Chrome, Edge, Firefox</p>
   </div>
 
   <div class="shell guide">
@@ -325,7 +325,7 @@
         </div>
         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
           <a class="btn sm" href="https://get.microsoft.com/installer/download/9P4BK16LBGLS?cid=site_guides" style="background: var(--signal); border-color: var(--signal); color: #fff; font-weight: 700; font-size: 13px; padding: 8px 16px; border-radius: 6px; text-decoration: none;">Download for Windows (MS Store) &darr;</a>
-          <a rel="nofollow" href="/PCDeck.exe" download="PCDeck.exe" style="color: var(--signal-ink); background: rgba(27,68,216,0.08); border: 1px solid rgba(27,68,216,0.22); padding: 7px 12px; border-radius: 6px; font-weight: 700; font-size: 12.5px; text-decoration: none;">Standalone .exe (37.5 MB) &darr;</a>
+          <a rel="nofollow" href="/PCDeck.exe" download="PCDeck.exe" style="color: var(--signal-ink); background: rgba(27,68,216,0.08); border: 1px solid rgba(27,68,216,0.22); padding: 7px 12px; border-radius: 6px; font-weight: 700; font-size: 12.5px; text-decoration: none;">Standalone .exe (40.7 MB) &darr;</a>
           <a href="/connect/" style="background: var(--panel); border: 1.5px solid var(--grid); color: var(--ink); padding: 7px 12px; border-radius: 6px; font-weight: 700; font-size: 12.5px; text-decoration: none; display: inline-flex; align-items: center; gap: 5px;">
             <span>Open Web Remote Client &rarr;</span>
           </a>
@@ -424,7 +424,7 @@
       <caption>Comparison: Browser Web Remote vs. Companion App</caption>
       <thead><tr><th scope="col">Feature</th><th scope="col">Browser Web Remote (HTML5)</th><th scope="col">Native Android App (APK)</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Installation</th><td><strong>Zero App Installs:</strong> Runs directly in Safari, Chrome, Edge, Firefox</td><td><strong>1-Click Install:</strong> Standalone lightweight APK (983 KB)</td></tr>
+        <tr><th scope="row">Installation</th><td><strong>Zero App Installs:</strong> Runs directly in Safari, Chrome, Edge, Firefox</td><td><strong>1-Click Install:</strong> Standalone lightweight APK (920 KB)</td></tr>
         <tr><th scope="row">Device Support</th><td>iPhone, iPad, Android, macOS, Linux, ChromeOS</td><td>Android phones and tablets (Android 5.0+)</td></tr>
         <tr><th scope="row">Touch Trackpad &amp; Clicks</th><td>Full multi-touch, tap-to-click, two-finger scroll</td><td>Multi-touch trackpad with hardware haptic vibration</td></tr>
         <tr><th scope="row">Virtual Keyboard</th><td>Full keyboard chords, shortcuts, and mobile input</td><td>PC layout with system volume key controls</td></tr>
@@ -472,36 +472,37 @@
             <td><strong>Linux Wayland &amp; Steam Deck</strong></td>
             <td><strong>Native (Kernel <code>/dev/uinput</code> via 1-line <code>install.sh</code>)</strong></td>
             <td>Windows-focused host</td>
-            <td>Legacy X11 only</td>
-            <td>Breaks on Wayland compositors (Hyprland/GNOME)</td>
+            <td>X11 primary support</td>
+            <td>X11 primary support (check Wayland notes)</td>
           </tr>
           <tr>
             <td><strong>Cloud Accounts &amp; Login</strong></td>
             <td><strong>None (Instant LAN QR pairing)</strong></td>
-            <td>Account prompts &amp; ad network SDKs</td>
-            <td>In-app account / purchase verification</td>
-            <td>Optional cloud account sync</td>
+            <td>Optional / app-managed account flows</td>
+            <td>App store purchase / sync</td>
+            <td>Optional account sync</td>
           </tr>
           <tr>
-            <td><strong>Privacy &amp; Telemetry</strong></td>
-            <td><strong>100% Local Wi-Fi / Zero Telemetry</strong></td>
-            <td>Collects usage &amp; advertising identifiers</td>
-            <td>Includes analytics &amp; crash telemetry</td>
-            <td>Includes app analytics</td>
-          </tr>
-          <tr>
-            <td><strong>Price / Paywalled Features</strong></td>
-            <td><strong>100% Free (All core trackpad/mouse features unlocked)</strong></td>
-            <td>Ad-supported; VIP subscription for pro features</td>
-            <td>Paywalls landscape keyboard &amp; media keys</td>
-            <td>Paywalls custom remotes &amp; screen view</td>
+            <td><strong>Core Pricing</strong></td>
+            <td><strong>Free Core (ad-free); optional $4.99 one-time Pro</strong></td>
+            <td>Free ad-supported; paid VIP plans</td>
+            <td>Free basic with ads; paid upgrades</td>
+            <td>Free basic remotes; paid Full edition</td>
           </tr>
         </tbody>
       </table>
       <p style="font-size: 14px; color: var(--muted); margin-top: 10px;">
-        Looking for a dedicated breakdown? Read our full <a href="/monect-alternative/">Monect PC Remote Alternative guide</a>.
+        <strong>When another tool is still the better choice:</strong> Use <em>TeamViewer</em> or <em>Chrome Remote Desktop</em> if you must reach your PC over the internet away from home Wi-Fi. Use <em>spacedesk</em> if you specifically need an extended secondary Windows display driver. Use <em>Unified Remote</em> if you want dozens of prebuilt media-app remotes inside a dedicated phone app. Looking for a deeper breakdown? Read our <a href="/monect-alternative/">Monect alternative</a> or <a href="/unified-remote-alternative/">Unified Remote alternative</a> guides.
       </p>
     </section>
+
+    <h2>Browser Compatibility, Permissions &amp; Practical Limits</h2>
+    <ul>
+      <li><strong>iOS Safari sleep &amp; refresh:</strong> iOS suspends inactive background tabs after ~30 seconds, which can pause the WebSocket connection. Tap the trackpad or screen tab to reconnect automatically, or add the page via <em>Share &gt; Add to Home Screen</em>.</li>
+      <li><strong>Camera &amp; Microphone in the browser:</strong> Mobile browsers block <code>getUserMedia()</code> on plain <code>http://</code> LAN addresses. Enable PCDeck's local HTTPS mode before using phone webcam/mic in Safari or Chrome, or use the optional Android APK.</li>
+      <li><strong>Windows Firewall &amp; Wi-Fi isolation:</strong> Set your home Wi-Fi to <em>Private</em> in Windows Settings and allow PCDeck through Windows Defender Firewall. Public/hotel Wi-Fi often enables AP/client isolation, which prevents devices from reaching each other locally (use a phone hotspot instead).</li>
+      <li><strong>2.4 GHz congestion:</strong> Real-time screen mirroring and browser Web Audio perform best on 5 GHz Wi-Fi or USB/hotspot links; congested 2.4 GHz USB dongles can introduce audio jitter.</li>
+    </ul>
 
     <h2>Frequently Asked Questions About Browser PC Remote</h2>
     <div style="background: var(--panel); border: 1.5px solid var(--grid); border-radius: var(--r); padding: 22px 24px; margin: 20px 0 32px;">
@@ -600,6 +601,6 @@
   });
 })();
 </script>
-<script defer src=/va.js></script>
+<script defer src="/va.js"></script>
 </body>
 </html>
