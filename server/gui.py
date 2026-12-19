@@ -5376,6 +5376,12 @@ $notifier.Show($toast)
         try:
             if self.server:
                 self.server.should_exit = True
+            if hasattr(self, "ssl_server") and self.ssl_server:
+                self.ssl_server.should_exit = True
+        except Exception:
+            pass
+        try:
+            _signal_runtime_stop_nonblocking()
         except Exception:
             pass
         try:
@@ -5387,6 +5393,11 @@ $notifier.Show($toast)
             self.root.destroy()
         except Exception:
             pass
+        if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("CI")):
+            def _force_exit_if_stuck():
+                time.sleep(1.5)
+                os._exit(0)
+            threading.Thread(target=_force_exit_if_stuck, daemon=True, name="PCDeck-ExitGuard").start()
 
     def toggle_quick_flyout(self):
         """Toggles the clean, modern taskbar flyout card above the Windows system tray."""
@@ -5699,28 +5710,13 @@ $notifier.Show($toast)
 
     def on_closing(self):
         try:
-            # 0. Stop the Wi-Fi watchdog so its thread cannot fire Tk callbacks
-            #    into a window that is being torn down.
-            try:
-                stop_watchdog()
-            except Exception:
-                pass
-
-            # 1. Stop audio streamer to release WASAPI / PortAudio / sounddevice DLLs
-            try:
-                try:
-                    from server.audio_streamer import audio_streamer
-                except ImportError:
-                    from audio_streamer import audio_streamer
-                audio_streamer.stop()
-            except Exception:
-                pass
-
-            # 2. Signal server shutdown
+            # 1. Signal server shutdown
             if self.server:
                 self.server.should_exit = True
+            if hasattr(self, "ssl_server") and self.ssl_server:
+                self.ssl_server.should_exit = True
 
-            # 3. Destroy phone remote window if open
+            # 2. Destroy phone remote window if open
             if hasattr(self, "phone_remote_win") and self.phone_remote_win:
                 try:
                     self.phone_remote_win.is_streaming = False
@@ -5729,23 +5725,14 @@ $notifier.Show($toast)
                 except Exception:
                     pass
 
-            # 4. Restore Windows WLAN AutoConfig to guarantee Wi-Fi is never left disabled
-            try:
-                if wifi_latency_manager:
-                    wifi_latency_manager._cleanup_on_exit()
-                restore_all_wlan_autoconfig()
-            except Exception:
-                pass
+            # 3. Bounded non-blocking quiesce (never exceeds OS shutdown timeout)
+            _quiesce_runtime_fast(timeout=0.5)
 
-            # 5. Destroy main Tk window
+            # 4. Destroy main Tk window
             self.root.destroy()
         except Exception:
             pass
         finally:
-            try:
-                restore_all_wlan_autoconfig()
-            except Exception:
-                pass
             os._exit(0)
 
 
@@ -6747,6 +6734,126 @@ def elevate_if_needed():
             log_debug(f"Elevation request failed: {e}")
 
 
+def _signal_runtime_stop_nonblocking():
+    """Signals background capture, audio, and watchdog loops to exit without joining or locking."""
+    try:
+        for mod_name in ("server.wifi_manager", "wifi_manager"):
+            mod = sys.modules.get(mod_name)
+            if mod is not None:
+                wd = getattr(mod, "_watchdog", None)
+                if wd is not None and hasattr(wd, "_stop"):
+                    wd._stop.set()
+    except Exception:
+        pass
+    for mod_name in ("server.audio_streamer", "audio_streamer"):
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            continue
+        a_stream = getattr(mod, "audio_streamer", None)
+        if a_stream is not None:
+            try:
+                a_stream._capture_gen = getattr(a_stream, "_capture_gen", 0) + 1
+                a_stream.is_running = False
+                tcp_stop = getattr(a_stream, "_tcp_stop", None)
+                if tcp_stop is not None:
+                    tcp_stop.set()
+                q = getattr(a_stream, "_tcp_send_queue", None)
+                if q is not None:
+                    try:
+                        q.put_nowait(None)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        m_sink = getattr(mod, "mic_sink", None)
+        if m_sink is not None:
+            try:
+                m_sink.is_active = False
+                stop_ev = getattr(m_sink, "_stop_event", None)
+                if stop_ev is not None:
+                    stop_ev.set()
+                net_stop = getattr(m_sink, "_net_stop", None)
+                if net_stop is not None:
+                    net_stop.set()
+                aq = getattr(m_sink, "audio_queue", None)
+                if aq is not None:
+                    try:
+                        aq.put_nowait(None)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+    for mod_name in ("server.screen_streamer", "screen_streamer"):
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            continue
+        # Singleton in screen_streamer.py is named "streamer" (fallback to legacy "screen_streamer")
+        s_stream = getattr(mod, "streamer", None) or getattr(mod, "screen_streamer", None)
+        if s_stream is not None:
+            try:
+                s_stream.running = False
+                wake_ev = getattr(s_stream, "_wake_event", None)
+                if wake_ev is not None:
+                    wake_ev.set()
+            except Exception:
+                pass
+
+
+def _quiesce_runtime_fast(timeout: float = 0.4):
+    """Best-effort runtime teardown strictly bounded to avoid Windows HANG_QUIESCE (0xcfffffff)."""
+    _signal_runtime_stop_nonblocking()
+
+    def _cleanup_worker():
+        seen_audio = set()
+        for mod_name in ("server.audio_streamer", "audio_streamer"):
+            mod = sys.modules.get(mod_name)
+            if mod is None:
+                continue
+            a_stream = getattr(mod, "audio_streamer", None)
+            if a_stream is not None and id(a_stream) not in seen_audio:
+                seen_audio.add(id(a_stream))
+                try:
+                    a_stream.stop()
+                except Exception:
+                    pass
+                try:
+                    a_stream.stop_tcp_server()
+                except Exception:
+                    pass
+            m_sink = getattr(mod, "mic_sink", None)
+            if m_sink is not None and id(m_sink) not in seen_audio:
+                seen_audio.add(id(m_sink))
+                try:
+                    m_sink.stop()
+                except Exception:
+                    pass
+        seen_screen = set()
+        for mod_name in ("server.screen_streamer", "screen_streamer"):
+            mod = sys.modules.get(mod_name)
+            if mod is None:
+                continue
+            s_stream = getattr(mod, "streamer", None) or getattr(mod, "screen_streamer", None)
+            if s_stream is not None and id(s_stream) not in seen_screen:
+                seen_screen.add(id(s_stream))
+                try:
+                    s_stream.stop()
+                except Exception:
+                    pass
+        try:
+            # Only spawns netsh subprocesses if PCDeck actually disabled WLAN AutoConfig.
+            if wifi_latency_manager and (
+                getattr(wifi_latency_manager, "_wlan_autoconfig_disabled", False)
+                or getattr(wifi_latency_manager, "_target_wlan_interface", "")
+            ):
+                wifi_latency_manager._cleanup_on_exit()
+        except Exception:
+            pass
+
+    worker = threading.Thread(target=_cleanup_worker, daemon=True, name="PCDeck-Quiesce")
+    worker.start()
+    worker.join(timeout=timeout)
+
+
 def start_single_instance_ipc_server(root: tk.Tk, on_show_callback, event_names=None, window_class=None, message_string=None):
     """
     Starts background listeners in the primary instance to handle show requests
@@ -6861,37 +6968,8 @@ def start_single_instance_ipc_server(root: tk.Tk, on_show_callback, event_names=
         PBT_APMRESUMEAUTOMATIC = 0x0012
 
         def _quiesce_before_exit():
-            """Safely stops active streaming, audio, and network hooks before forced OS exit."""
-            try:
-                stop_watchdog()
-            except Exception:
-                pass
-            for mod_name in ("server.audio_streamer", "audio_streamer"):
-                mod = sys.modules.get(mod_name)
-                if mod is not None:
-                    a_stream = getattr(mod, "audio_streamer", None)
-                    if a_stream is not None:
-                        try: a_stream.stop()
-                        except Exception: pass
-                        try: a_stream.stop_tcp_server()
-                        except Exception: pass
-                    m_sink = getattr(mod, "mic_sink", None)
-                    if m_sink is not None:
-                        try: m_sink.stop()
-                        except Exception: pass
-            for mod_name in ("server.screen_streamer", "screen_streamer"):
-                mod = sys.modules.get(mod_name)
-                if mod is not None:
-                    s_stream = getattr(mod, "screen_streamer", None)
-                    if s_stream is not None:
-                        try: s_stream.stop()
-                        except Exception: pass
-            try:
-                if wifi_latency_manager:
-                    wifi_latency_manager._cleanup_on_exit()
-                restore_all_wlan_autoconfig()
-            except Exception:
-                pass
+            """Bounded quiesce safe to call from Win32 WndProc (never stalls OS shutdown)."""
+            _quiesce_runtime_fast(timeout=0.4)
 
         def py_wndproc(hwnd, msg, wparam, lparam):
             if msg == wm_show:

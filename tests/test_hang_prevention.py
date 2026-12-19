@@ -268,3 +268,71 @@ def test_crash_proofing_invariants_across_server_and_android():
     assert "private volatile boolean mNativeAudioActive" in java_src
     assert "protected void onDestroy()" in java_src
     assert r"172\.(1[6-9]|2\d|3[0-1])" in java_src or "172\\\\.(1[6-9]|2\\\\d|3[0-1])" in java_src
+
+
+def test_quiesce_runtime_fast_is_bounded_and_stops_screen_singleton(monkeypatch):
+    """Verify _quiesce_runtime_fast never exceeds timeout when audio/WLAN cleanup stalls and hits streamer singleton."""
+    import types
+
+    stopped = {"screen": False, "audio": False}
+
+    class SlowAudio:
+        def __init__(self):
+            self._capture_gen = 0
+            self.is_running = True
+            self._tcp_stop = threading.Event()
+            self._tcp_send_queue = None
+
+        def stop(self):
+            stopped["audio"] = True
+            time.sleep(2.5)
+
+        def stop_tcp_server(self):
+            time.sleep(2.5)
+
+    class FakeScreen:
+        def __init__(self):
+            self.running = True
+            self._wake_event = threading.Event()
+
+        def stop(self):
+            stopped["screen"] = True
+
+    fake_audio_mod = types.SimpleNamespace(audio_streamer=SlowAudio(), mic_sink=None)
+    fake_screen_mod = types.SimpleNamespace(streamer=FakeScreen())
+    monkeypatch.setitem(sys.modules, "server.audio_streamer", fake_audio_mod)
+    monkeypatch.setitem(sys.modules, "server.screen_streamer", fake_screen_mod)
+    monkeypatch.delitem(sys.modules, "audio_streamer", raising=False)
+    monkeypatch.delitem(sys.modules, "screen_streamer", raising=False)
+
+    t0 = time.perf_counter()
+    gui._quiesce_runtime_fast(timeout=0.3)
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 0.9, f"_quiesce_runtime_fast blocked for {elapsed:.2f}s (risks Windows HANG_QUIESCE)"
+    assert fake_audio_mod.audio_streamer.is_running is False
+    assert fake_audio_mod.audio_streamer._tcp_stop.is_set() is True
+    assert fake_screen_mod.streamer.running is False
+    assert fake_screen_mod.streamer._wake_event.is_set() is True
+
+
+def test_cleanup_on_exit_skips_netsh_when_autoconfig_untouched(monkeypatch):
+    """Verify _cleanup_on_exit does not invoke netsh restore when PCDeck never disabled WLAN autoconfig."""
+    from server import wifi_manager
+    from server.wifi_latency_manager import WiFiLatencyManager
+
+    mgr = WiFiLatencyManager()
+    mgr._wlan_autoconfig_disabled = False
+    mgr._target_wlan_interface = ""
+
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        return 0
+
+    monkeypatch.setattr(wifi_manager, "restore_all_wlan_autoconfig", fail_if_called)
+    monkeypatch.setattr(wifi_manager, "set_wlan_autoconfig", fail_if_called)
+    mgr._cleanup_on_exit()
+    assert called is False

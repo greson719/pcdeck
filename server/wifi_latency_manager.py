@@ -663,7 +663,7 @@ class WiFiLatencyManager:
             self._wlan_autoconfig_disabled = False
             self._streaming_mode_active = False
 
-        if sys.platform == "win32":
+        if sys.platform == "win32" and (was_disabled or target_iface):
             try:
                 if wifi_manager and hasattr(wifi_manager, "set_wlan_autoconfig") and target_iface:
                     wifi_manager.set_wlan_autoconfig(True, interface=target_iface)
