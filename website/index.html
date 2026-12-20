@@ -2278,7 +2278,7 @@ footer{padding:44px 0 56px}
       <details id="direct-exe-drawer" style="margin-top: 24px; background: var(--panel); border: 1px solid var(--grid); border-radius: 10px; padding: 18px 22px; scroll-margin-top: 76px;">
         <summary style="font-weight: 700; font-size: 15.5px; color: var(--ink); cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
           <span>Direct / Portable <code>PCDeck.exe</code> (Advanced) &amp; SHA-256 Verification</span>
-          <span style="font-family: var(--mono); font-size: 11px; color: var(--signal-ink); background: var(--signal-wash); padding: 3px 9px; border-radius: 4px;">v2.8.0 · 37.5 MB</span>
+          <span style="font-family: var(--mono); font-size: 11px; color: var(--signal-ink); background: var(--signal-wash); padding: 3px 9px; border-radius: 4px;">Portable .exe (~40 MB)</span>
         </summary>
         <div style="margin-top: 16px; border-top: 1px solid var(--grid); padding-top: 16px;">
           <p style="font-size: 14px; color: var(--graphite); line-height: 1.55; margin: 0 0 12px;">
@@ -2287,7 +2287,7 @@ footer{padding:44px 0 56px}
           <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px;">
             <a rel="nofollow" id="dl-exe" href="/PCDeck.exe" download="PCDeck.exe" class="btn sm" style="background: var(--ink); color: #fff; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border-radius: 6px; font-weight: 600;">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span>Download Portable PCDeck.exe (37.5 MB)</span>
+              <span>Download Portable PCDeck.exe (~40 MB)</span>
             </a>
             <a href="/download/" style="font-size: 13px; color: var(--signal); font-weight: 600; text-decoration: underline;">View full download options &amp; release notes &rarr;</a>
             <a href="https://github.com/greson719/pcdeck/releases/latest" target="_blank" rel="noopener" style="font-size: 13px; color: var(--signal); font-weight: 600; text-decoration: underline;">GitHub Releases (<code>SHA256SUMS.txt</code>) &rarr;</a>
@@ -2857,8 +2857,8 @@ footer{padding:44px 0 56px}
   fetch('/version.json?t=' + Date.now(), { cache: 'no-cache' })
     .then(function(res) { return res.json(); })
     .then(function(meta) {
-      var ver = meta.versionName ? 'v' + meta.versionName : 'v2.8.0';
-      var exeSize = meta.exeSize || '37.5 MB';
+      var ver = meta.versionName ? 'v' + meta.versionName : 'v2.8.2';
+      var exeSize = meta.exeSize || '~40 MB';
       var apkSize = meta.apkSize || '983 KB';
 
       var heroExe = document.querySelector('#hero-exe small');
