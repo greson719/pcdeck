@@ -1006,6 +1006,19 @@ body[data-theme="crt"] .cyber-dropdown-menu {
   font-weight: 700 !important;
   transition: transform 0.12s ease, filter 0.15s ease;
 }
+#btn-toggle-audio-stream.is-loading {
+  opacity: 0.94;
+}
+.audio-btn-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(128, 128, 128, 0.28);
+  border-top-color: currentColor;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: spin 0.65s linear infinite;
+}
 .btn-yellow:hover,
 .btn-yellow:active,
 #btn-toggle-audio-stream.btn-yellow:active {

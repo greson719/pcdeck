@@ -48,7 +48,7 @@ class AudioStreamer:
         # Native Direct TCP audio stream clients (port 8003)
         self._tcp_clients = set()
         self._tcp_lock = threading.Lock()
-        self._tcp_send_queue: queue.Queue = queue.Queue(maxsize=32)
+        self._tcp_send_queue: queue.Queue = queue.Queue(maxsize=8)
         self._tcp_sender_thread = None
         self._tcp_server_thread = None
         self._tcp_stop = threading.Event()
@@ -198,21 +198,33 @@ class AudioStreamer:
             self._ready_event.set()
 
             silence_chunk = b"\x00" * (self.chunk_size * self.channels * 2)
+            chunk_dur = self.chunk_size / float(self.sample_rate or 48000)
             # Prime new subscribers immediately (~42ms) so client prebuffers fill without waiting on Windows audio activity
             for _ in range(4):
                 if not self.is_running or (gen is not None and gen != self._capture_gen):
                     break
                 self._broadcast_chunk(silence_chunk)
-            start_ts = time.time()
+            next_keepalive = time.monotonic()
 
             while self.is_running and (gen is None or gen == self._capture_gen):
                 now = time.time()
-                # Fast keep-alive (25ms) during first 0.6s after start, then 250ms idle keep-alive
-                idle_limit = 0.025 if (now - start_ts) < 0.6 else 0.25
-                if now - self._last_audio_time > idle_limit:
-                    self._broadcast_chunk(silence_chunk)
-                    self._last_audio_time = now
-                time.sleep(0.02 if (now - start_ts) < 0.6 else 0.05)
+                mono = time.monotonic()
+                # During real playback Windows fires _audio_callback every ~10.6ms, so idle > 45ms means genuine silence/pause.
+                # Emit paced silence chunks so browser ring buffers never starve into underrun-rebuffer thrashing.
+                if now - self._last_audio_time > 0.045:
+                    if mono >= next_keepalive:
+                        # Catch up by exact chunk duration (max 2 chunks) to match 48kHz even on 15.6ms Windows timer ticks
+                        sent = 0
+                        while mono >= next_keepalive and sent < 2:
+                            self._broadcast_chunk(silence_chunk)
+                            next_keepalive += chunk_dur
+                            sent += 1
+                        if mono - next_keepalive > chunk_dur * 2:
+                            next_keepalive = mono + chunk_dur
+                        self._last_audio_time = now - 0.045
+                else:
+                    next_keepalive = mono + 0.045
+                time.sleep(0.008)
 
         except Exception:
             pass
@@ -247,8 +259,8 @@ class AudioStreamer:
                     if loop and loop.is_running():
                         def safe_put(queue=q, data=chunk):
                             try:
-                                # Keep subscriber backlog <= 16 chunks (~170ms) so 2.4 GHz jitter bursts don't starve playback
-                                while queue.qsize() > 16:
+                                # Keep browser WS subscriber backlog <= 12 chunks (~128ms) to absorb 2.4 GHz bursts without lag drift
+                                while queue.qsize() > 12:
                                     try:
                                         queue.get_nowait()
                                     except Exception:
@@ -258,7 +270,7 @@ class AudioStreamer:
                                 pass
                         loop.call_soon_threadsafe(safe_put)
                     else:
-                        while q.qsize() > 16:
+                        while q.qsize() > 12:
                             try:
                                 q.get_nowait()
                             except Exception:
@@ -352,7 +364,7 @@ class AudioStreamer:
                         client, addr = server_sock.accept()
                         try:
                             client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                            client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+                            client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
                             # Allow brief 2.4 GHz Wi-Fi jitter spikes without killing the native APK audio socket
                             client.settimeout(1.5)
                         except Exception:
@@ -414,13 +426,25 @@ class AudioStreamer:
             except Exception:
                 loop = None
 
-        q = asyncio.Queue(maxsize=64)
+        q = asyncio.Queue(maxsize=32)
         with self._subscribers_lock:
             self._subscribers.add((loop, q))
             self.active_listeners = len(self._subscribers)
+        already_running = self.is_running and self._ready_event.is_set()
         self.start()
         if not self._ready_event.is_set():
-            self._ready_event.wait(timeout=0.35)
+            self._ready_event.wait(timeout=0.6)
+        # If capture was already running and idle, prime this new subscriber immediately so startup feels instant
+        if already_running and (time.time() - getattr(self, "_last_audio_time", 0.0)) > 0.03:
+            silence_chunk = b"\x00" * (self.chunk_size * self.channels * 2)
+            for _ in range(4):
+                try:
+                    if loop and loop.is_running():
+                        loop.call_soon_threadsafe(lambda qq=q, d=silence_chunk: qq.put_nowait(d) if not qq.full() else None)
+                    elif not q.full():
+                        q.put_nowait(silence_chunk)
+                except Exception:
+                    break
         return q
 
     def unregister_subscriber(self, q: asyncio.Queue):

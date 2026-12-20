@@ -4443,7 +4443,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
         pass
 
     # Capture a fresh frame off the asyncio event loop so connect never stalls other HTTP/WS clients
-    initial_jpeg, _ = streamer.get_latest_frame()
+    initial_jpeg, initial_frame_id = streamer.get_latest_frame()
     if not initial_jpeg:
         try:
             initial_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
@@ -4467,17 +4467,17 @@ async def websocket_screen_endpoint(websocket: WebSocket):
     client_ready_event.set()
     client_has_acked_frame = False
     is_paused = False
-    in_flight_count = 0
-    max_in_flight = 2 if streamer.fps_limit >= 60 else 1
+    in_flight_count = 1 if initial_jpeg else 0
+    max_in_flight = 2 if streamer.fps_limit >= 30 else 1
     last_ack_time = time.time()
     last_sent_time = time.time() if initial_jpeg else 0.0
     last_direct_send_time = last_sent_time
+    last_sent_id = initial_frame_id if (initial_jpeg and initial_frame_id >= 0) else -1
 
     cur_max_in_flight = max_in_flight
 
     async def send_frames():
-        nonlocal client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight, last_sent_time
-        last_sent_id = -1
+        nonlocal client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight, last_sent_time, last_sent_id
         last_keepalive_at = time.time()
         while True:
             try:
@@ -4510,12 +4510,12 @@ async def websocket_screen_endpoint(websocket: WebSocket):
 
                 # If client hasn't acknowledged receiving a frame yet, re-send every 450ms so static screens never get stuck
                 is_unacked_retry = (not client_has_acked_frame and (now - last_sent_time > 0.45))
-                # Periodic keyframe refresh (every 0.65s) to guarantee frames even on small partial desktop updates
-                is_keyframe = (now - last_sent_time > 0.65)
+                # Periodic keyframe refresh (every 2.0s once ACKed) cuts idle Wi-Fi bandwidth ~70%
+                is_keyframe = (now - last_sent_time > 2.0)
                 should_send = jpeg and (frame_id != last_sent_id or is_unacked_retry or is_keyframe)
 
                 if should_send:
-                    cur_max_in_flight = 2 if streamer.fps_limit >= 60 else 1
+                    cur_max_in_flight = 2 if streamer.fps_limit >= 30 else 1
 
                     # Credit window flow control: wait if in-flight count reached cur_max_in_flight
                     if in_flight_count >= cur_max_in_flight:
@@ -4575,7 +4575,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                 break
 
     async def receive_cmds():
-        nonlocal is_paused, client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight, last_sent_time, last_direct_send_time
+        nonlocal is_paused, client_has_acked_frame, in_flight_count, last_ack_time, cur_max_in_flight, last_sent_time, last_direct_send_time, last_sent_id
         try:
             while True:
                 msg = await websocket.receive()
@@ -4595,7 +4595,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     client_has_acked_frame = True
                     last_ack_time = time.time()
                     in_flight_count = max(0, in_flight_count - 1)
-                    cur_max = 2 if streamer.fps_limit >= 60 else 1
+                    cur_max = 2 if streamer.fps_limit >= 30 else 1
                     if in_flight_count < cur_max:
                         client_ready_event.set()
                 elif data == "req_frame" or data == "refresh":
@@ -4611,7 +4611,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                         client_ready_event.set()
                     congested = bool(wifi_latency_manager and wifi_latency_manager.is_transport_congested(websocket, max_buffered_bytes=131072))
                     if not congested and (now_ts - last_direct_send_time) > 0.9:
-                        f_jpeg, _ = streamer.get_latest_frame()
+                        f_jpeg, f_id = streamer.get_latest_frame()
                         if not f_jpeg:
                             try:
                                 f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
@@ -4620,6 +4620,8 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                         if f_jpeg:
                             last_direct_send_time = now_ts
                             last_sent_time = now_ts
+                            if f_id >= 0:
+                                last_sent_id = f_id
                             await safe_send_bytes(f_jpeg)
                     else:
                         frame_event.set()
@@ -4641,7 +4643,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     client_ready_event.set()
                     congested = bool(wifi_latency_manager and wifi_latency_manager.is_transport_congested(websocket, max_buffered_bytes=131072))
                     if was_paused or (not congested and (now_ts - last_direct_send_time) > 0.9):
-                        f_jpeg, _ = streamer.get_latest_frame()
+                        f_jpeg, f_id = streamer.get_latest_frame()
                         if not f_jpeg:
                             try:
                                 f_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
@@ -4650,6 +4652,8 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                         if f_jpeg:
                             last_direct_send_time = now_ts
                             last_sent_time = now_ts
+                            if f_id >= 0:
+                                last_sent_id = f_id
                             await safe_send_bytes(f_jpeg)
                     else:
                         frame_event.set()
@@ -4761,18 +4765,36 @@ async def websocket_audio_endpoint(websocket: WebSocket):
 
         async def stream_audio_loop():
             try:
+                sent_frames = 0
                 while True:
                     chunk = await audio_queue.get()
-                    if chunk:
-                        transport = getattr(websocket, "_transport", None)
-                        if transport and hasattr(transport, "get_write_buffer_size"):
+                    if not chunk:
+                        continue
+                    # Coalesce already-queued chunks (up to 3 chunks = ~32ms) into one WS frame to cut 2.4 GHz Wi-Fi & JS overhead
+                    payload = chunk
+                    if sent_frames >= 3 and not audio_queue.empty():
+                        extra = [chunk]
+                        total_bytes = len(chunk)
+                        while len(extra) < 3 and total_bytes < 6144:
                             try:
-                                if transport.get_write_buffer_size() > 131072:
-                                    # Drop backlogged chunk to preserve real-time low latency if socket blocked
-                                    continue
-                            except Exception:
-                                pass
-                        await websocket.send_bytes(chunk)
+                                nxt = audio_queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                            if nxt:
+                                extra.append(nxt)
+                                total_bytes += len(nxt)
+                        if len(extra) > 1:
+                            payload = b"".join(extra)
+                    transport = getattr(websocket, "_transport", None)
+                    if transport and hasattr(transport, "get_write_buffer_size"):
+                        try:
+                            if transport.get_write_buffer_size() > 49152:
+                                # Drop backlogged frame (~256ms ceiling) to preserve real-time low latency if socket blocked
+                                continue
+                        except Exception:
+                            pass
+                    await websocket.send_bytes(payload)
+                    sent_frames += 1
             except (asyncio.CancelledError, WebSocketDisconnect, Exception):
                 pass
 

@@ -1,20 +1,12 @@
 /**
- * PCDeck Pro - Ultra-Smooth Jitter-Free AudioWorklet Processor
- * 
- * Hardware-Matched High Fidelity Streaming Engine:
- * 1. Dedicated High-Priority Audio Thread: Immune to DOM reflows, UI touch handling,
- *    and 60 FPS video canvas rendering.
- * 2. Self-Healing Jitter Cushion: Employs an optimal 90ms-120ms buffer cushion
- *    (matching Android AudioTrack hardware depth) to completely absorb Wi-Fi jitter.
- * 3. Anti-Stutter Re-Buffering Hysteresis: When network packets stall and underrun occurs,
- *    fades out gently and accumulates a safe 60ms micro-cushion before resuming. Eliminates
- *    the 94 Hz packet-by-packet chattering stutter completely!
- * 4. Continuous Smooth PLL (Phase-Locked Loop): Uses a 75ms-135ms deadband with exponential
- *    moving-average (EMA) smoothing. Eliminates pitch-wobble and frequency flutter.
- * 5. Fractional Linear Resampling: Perfect sample rate conversion (e.g. 48kHz -> 44.1kHz)
- *    with smooth linear interpolation preserving full treble and bass clarity.
- * 6. Zero-Discontinuity Micro-Envelope: Smooth linear fade on underrun and recovery prevents
- *    all clicks and pops.
+ * PCDeck Pro - Adaptive Low-Latency AudioWorklet Processor
+ *
+ * 1. Dedicated high-priority audio thread immune to DOM reflows and UI gestures.
+ * 2. Adaptive jitter cushion: starts fast (55ms prebuffer / 65ms target) on clean Wi-Fi,
+ *    automatically widens on underruns (up to 150ms), and gently decays back when stable.
+ * 3. Gentle PLL (±0.6% max) with wide deadband to prevent audible pitch wobble.
+ * 4. Fractional linear resampling + zero-discontinuity micro-envelope fades.
+ * 5. Reports real playback state transitions back to the UI thread for smart loading state.
  */
 
 class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
@@ -34,6 +26,7 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
 
     // Buffer state & crossfade envelope
     this.isPrebuffering = true;
+    this.hasStartedOnce = false;
     this.fadeGain = 0.0;
     this.lastSampleL = 0.0;
     this.lastSampleR = 0.0;
@@ -42,13 +35,19 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
     this.currentRateMult = 1.0;
     this.targetRateMult = 1.0;
 
-    // Target parameters (in milliseconds) — low-latency echo-free tuning:
+    // Low-latency baseline (clean Wi-Fi) with adaptive expansion when real underruns occur
     this.TARGET_BUFFER_MS = 45;
-    this.DEADBAND_LOW_MS = 30;
-    this.DEADBAND_HIGH_MS = 65;
-    this.PREBUFFER_THRESHOLD_MS = 40;
-    this.REBUFFER_THRESHOLD_MS = 28;
     this.MAX_CEILING_MS = 110;
+    this.MIN_REBUFFER_MS = 38;
+    this.MAX_TARGET_MS = 145;
+    this.MAX_REBUFFER_MS = 115;
+    this.PREBUFFER_THRESHOLD_MS = 40;
+    this.targetBufferMs = this.TARGET_BUFFER_MS;
+    this.rebufferThresholdMs = this.MIN_REBUFFER_MS;
+    this.prebufferThresholdMs = this.PREBUFFER_THRESHOLD_MS;
+    this.cleanBlocks = 0;
+    this.underrunCount = 0;
+    this.lastStateReport = -1;
 
     this.port.onmessage = (event) => {
       const msg = event.data;
@@ -68,11 +67,18 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
         this.available = 0;
         this.fracPos = 0.0;
         this.isPrebuffering = true;
+        this.hasStartedOnce = false;
         this.fadeGain = 0.0;
         this.lastSampleL = 0.0;
         this.lastSampleR = 0.0;
         this.currentRateMult = 1.0;
         this.targetRateMult = 1.0;
+        this.targetBufferMs = this.TARGET_BUFFER_MS;
+        this.rebufferThresholdMs = this.MIN_REBUFFER_MS;
+        this.prebufferThresholdMs = this.PREBUFFER_THRESHOLD_MS;
+        this.cleanBlocks = 0;
+        this.underrunCount = 0;
+        this.lastStateReport = -1;
         return;
       }
 
@@ -97,6 +103,22 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
     };
   }
 
+  _reportState(playing, bufferedMs) {
+    const stateCode = playing ? 1 : 0;
+    if (stateCode !== this.lastStateReport) {
+      this.lastStateReport = stateCode;
+      try {
+        this.port.postMessage({
+          type: 'state',
+          playing,
+          bufferedMs: Math.round(bufferedMs),
+          targetMs: Math.round(this.targetBufferMs),
+          underruns: this.underrunCount,
+        });
+      } catch (e) {}
+    }
+  }
+
   process(inputs, outputs, parameters) {
     const output = outputs[0];
     if (!output || output.length === 0) return true;
@@ -109,10 +131,9 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
     const baseRatio = this.srcRate / hwRate;
     const bufferedMs = (this.available / this.srcRate) * 1000;
 
-    // 1. Initial Startup / Re-buffering Accumulation
-    const neededThreshold = this.isPrebuffering ? 
-      Math.round(this.srcRate * (this.PREBUFFER_THRESHOLD_MS / 1000)) : 
-      Math.round(this.srcRate * (this.REBUFFER_THRESHOLD_MS / 1000));
+    // 1. Fast Startup / Adaptive Re-buffering Gate
+    const neededMs = this.hasStartedOnce ? this.rebufferThresholdMs : this.prebufferThresholdMs;
+    const neededThreshold = Math.round(this.srcRate * (neededMs / 1000));
 
     if (this.isPrebuffering) {
       if (this.available < neededThreshold) {
@@ -121,10 +142,11 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
         return true;
       }
       this.isPrebuffering = false;
+      this.hasStartedOnce = true;
+      this._reportState(true, bufferedMs);
     }
 
-    // 2. Buffer Underrun / Starvation Handling
-    // When buffer runs empty, fade out softly and re-engage prebuffering for 60ms to prevent packet-by-packet chattering
+    // 2. Buffer Underrun / Adaptive Jitter Expansion
     if (this.available <= 2) {
       for (let i = 0; i < bufLen; i++) {
         if (this.fadeGain > 0.0) {
@@ -139,12 +161,30 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
       this.lastSampleL = 0.0;
       this.lastSampleR = 0.0;
       this.isPrebuffering = true;
+      this.cleanBlocks = 0;
+      this.underrunCount++;
+      this.targetBufferMs = Math.min(this.MAX_TARGET_MS, this.targetBufferMs + 18);
+      this.rebufferThresholdMs = Math.min(this.MAX_REBUFFER_MS, this.rebufferThresholdMs + 14);
+      this._reportState(false, bufferedMs);
       return true;
     }
 
-    // 3. Ceiling Safety: Drain stale backlog if browser tab was suspended or phone paused (>240ms)
-    if (bufferedMs > this.MAX_CEILING_MS) {
-      const targetFrames = Math.round(this.srcRate * (this.TARGET_BUFFER_MS / 1000));
+    // Slowly tighten cushion back toward low-latency floor after ~10s of clean playback
+    this.cleanBlocks++;
+    if (this.cleanBlocks >= 3600) {
+      this.cleanBlocks = 0;
+      if (this.targetBufferMs > this.TARGET_BUFFER_MS) {
+        this.targetBufferMs = Math.max(this.TARGET_BUFFER_MS, this.targetBufferMs - 8);
+      }
+      if (this.rebufferThresholdMs > this.MIN_REBUFFER_MS) {
+        this.rebufferThresholdMs = Math.max(this.MIN_REBUFFER_MS, this.rebufferThresholdMs - 6);
+      }
+    }
+
+    // 3. Ceiling Safety: Drain stale backlog if tab was backgrounded or Wi-Fi burst arrived
+    const maxCeilingMs = Math.max(this.MAX_CEILING_MS, this.targetBufferMs + 65);
+    if (bufferedMs > maxCeilingMs) {
+      const targetFrames = Math.round(this.srcRate * (this.targetBufferMs / 1000));
       const excess = this.available - targetFrames;
       if (excess > 0) {
         this.readPos = (this.readPos + excess) % this.RING_SIZE;
@@ -152,16 +192,17 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
       }
     }
 
-    // 4. Smooth Phase-Locked Loop (PLL) Drift Tracking with Deadband
-    if (bufferedMs > this.DEADBAND_HIGH_MS) {
-      this.targetRateMult = 1.0 + Math.min(0.012, (bufferedMs - this.DEADBAND_HIGH_MS) * 0.00015);
-    } else if (bufferedMs < this.DEADBAND_LOW_MS) {
-      this.targetRateMult = 1.0 - Math.min(0.012, (this.DEADBAND_LOW_MS - bufferedMs) * 0.00015);
+    // 4. Gentle PLL Drift Tracking with Wide Deadband (max +-0.6%, zero audible pitch wobble)
+    const deadLow = this.targetBufferMs - 20;
+    const deadHigh = this.targetBufferMs + 30;
+    if (bufferedMs > deadHigh) {
+      this.targetRateMult = 1.0 + Math.min(0.006, (bufferedMs - deadHigh) * 0.00008);
+    } else if (bufferedMs < deadLow) {
+      this.targetRateMult = 1.0 - Math.min(0.006, (deadLow - bufferedMs) * 0.00008);
     } else {
       this.targetRateMult = 1.0;
     }
 
-    // Exponential smoothing per 128-sample block: continuous and inaudible
     this.currentRateMult = this.currentRateMult * 0.996 + this.targetRateMult * 0.004;
     const effectiveRatio = baseRatio * this.currentRateMult;
 

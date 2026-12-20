@@ -230,7 +230,7 @@ class ScreenStreamer:
         self._height: int = 1080
         self._monitor_idx: int = 1
         self.quality: int = 75
-        self.scale: float = 1.0
+        self.scale: float = 0.85
         self.fps_limit: int = 60
         self._thread: Optional[threading.Thread] = None
         self._generation: int = 0
@@ -597,9 +597,9 @@ class ScreenStreamer:
                     now_perf = time.perf_counter()
                     is_dirty = True
                     current_crc = None
-                    if _HAS_NUMPY and (now_perf - last_keyframe_time) < 0.6:
+                    if _HAS_NUMPY and (now_perf - last_keyframe_time) < 2.0:
                         raw_np = np.frombuffer(buf, dtype=np.uint8)
-                        current_crc = zlib.crc32(raw_np.view(np.uint32).ravel()[::7].copy())
+                        current_crc = zlib.crc32(raw_np.view(np.uint32).ravel()[::64].copy())
                         if last_frame_crc is not None and cursor_pos == last_cursor_pos and current_crc == last_frame_crc:
                             is_dirty = False
 
@@ -609,7 +609,7 @@ class ScreenStreamer:
                         if _HAS_NUMPY:
                             if current_crc is None:
                                 raw_np = np.frombuffer(buf, dtype=np.uint8)
-                                last_frame_crc = zlib.crc32(raw_np.view(np.uint32).ravel()[::7].copy())
+                                last_frame_crc = zlib.crc32(raw_np.view(np.uint32).ravel()[::64].copy())
                             else:
                                 last_frame_crc = current_crc
                         last_cursor_pos = cursor_pos

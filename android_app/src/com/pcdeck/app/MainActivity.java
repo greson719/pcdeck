@@ -2716,13 +2716,13 @@ public class MainActivity extends Activity {
                         }
                         sock.connect(new java.net.InetSocketAddress(cleanHost, targetPort), 3000);
                         sock.setTcpNoDelay(true);
-                        sock.setReceiveBufferSize(65536);
+                        sock.setReceiveBufferSize(16384);
 
                         final int sampleRate = 48000;
                         final int channelConfig = AudioFormat.CHANNEL_OUT_STEREO;
                         final int audioFormat = AudioFormat.ENCODING_PCM_16BIT;
                         final int minBufSize = AudioTrack.getMinBufferSize(sampleRate, channelConfig, audioFormat);
-                        final int bufSize = Math.max(minBufSize * 3, 16384);
+                        final int bufSize = Math.max(minBufSize, 12288);
 
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             localTrack = new AudioTrack.Builder()
@@ -2761,12 +2761,27 @@ public class MainActivity extends Activity {
                         // 1. Pre-buffer initial cushion to eliminate startup underrun jitter (~21ms)
                         int prebuffered = 0;
                         final int prebufferTarget = 4096;
+                        byte[] pendingFrame = new byte[4];
+                        int pendingLen = 0;
+                        byte[] alignedBuf = new byte[2052];
                         while (mNativeAudioActive && prebuffered < prebufferTarget && !Thread.currentThread().isInterrupted()) {
                             int r = in.read(chunk, 0, Math.min(chunk.length, prebufferTarget - prebuffered));
                             if (r < 0) break;
                             if (r > 0 && mNativeAudioActive) {
-                                localTrack.write(chunk, 0, r);
-                                prebuffered += r;
+                                if (pendingLen > 0) {
+                                    System.arraycopy(pendingFrame, 0, alignedBuf, 0, pendingLen);
+                                }
+                                System.arraycopy(chunk, 0, alignedBuf, pendingLen, r);
+                                int total = pendingLen + r;
+                                int alignedLen = total & ~3;
+                                pendingLen = total - alignedLen;
+                                if (pendingLen > 0) {
+                                    System.arraycopy(alignedBuf, alignedLen, pendingFrame, 0, pendingLen);
+                                }
+                                if (alignedLen > 0) {
+                                    localTrack.write(alignedBuf, 0, alignedLen);
+                                    prebuffered += alignedLen;
+                                }
                             }
                         }
 
@@ -2780,17 +2795,30 @@ public class MainActivity extends Activity {
                             int read = in.read(chunk, 0, chunk.length);
                             if (read < 0) break;
                             if (read > 0 && mNativeAudioActive) {
-                                localTrack.write(chunk, 0, read);
+                                // Enforce 4-byte frame alignment (16-bit stereo PCM) so fragmented TCP reads never swap L/R or corrupt samples
+                                if (pendingLen > 0) {
+                                    System.arraycopy(pendingFrame, 0, alignedBuf, 0, pendingLen);
+                                }
+                                System.arraycopy(chunk, 0, alignedBuf, pendingLen, read);
+                                int total = pendingLen + read;
+                                int alignedLen = total & ~3;
+                                pendingLen = total - alignedLen;
+                                if (pendingLen > 0) {
+                                    System.arraycopy(alignedBuf, alignedLen, pendingFrame, 0, pendingLen);
+                                }
+                                if (alignedLen <= 0) continue;
+
+                                localTrack.write(alignedBuf, 0, alignedLen);
 
                                 // Throttle VU meter updates to ~20 FPS (~50ms) to keep UI thread perfectly smooth
                                 if (++audioVuSkip >= 5) {
                                     audioVuSkip = 0;
                                     long sum = 0;
-                                    for (int i = 0; i < read - 1; i += 2) {
-                                        short val = (short) ((chunk[i] & 0xFF) | (chunk[i + 1] << 8));
+                                    for (int i = 0; i < alignedLen - 1; i += 2) {
+                                        short val = (short) ((alignedBuf[i] & 0xFF) | (alignedBuf[i + 1] << 8));
                                         sum += Math.abs(val);
                                     }
-                                    final int avg = (int) (sum / (read / 2));
+                                    final int avg = (int) (sum / (alignedLen / 2));
                                     final int pct = Math.min(100, (avg * 100) / 9000);
                                     runOnUiThread(new Runnable() {
                                         @Override

@@ -2645,7 +2645,6 @@
       sendStreamConfig();
       if (screenWs.readyState === WebSocket.OPEN && state.activeTab === 'tab-screen') {
         try { screenWs.send('resume'); } catch (e) {}
-        try { screenWs.send('req_frame'); } catch (e) {}
       }
       return;
     }
@@ -2693,7 +2692,6 @@
         sendStreamConfig();
         if (state.activeTab === 'tab-screen') {
           try { ws.send('resume'); } catch (e) {}
-          try { ws.send('req_frame'); } catch (e) {}
         } else {
           try { ws.send('pause'); } catch (e) {}
         }
@@ -3384,20 +3382,34 @@
     }
 
     let renderedOk = false;
+    let ackSent = false;
+    const sendFrameAck = () => {
+      if (ackSent) return;
+      ackSent = true;
+      try {
+        if (screenWs && screenWs.readyState === WebSocket.OPEN) {
+          screenWs.send('a');
+        }
+      } catch (ackErr) {}
+    };
     try {
       // Explicitly enforce 'image/jpeg' MIME type on blob so createImageBitmap succeeds in all WebViews
       const blob = (data instanceof Blob && data.type === 'image/jpeg')
         ? data
         : new Blob([data], { type: 'image/jpeg' });
 
-      // Primary Decoder: Hardware-Accelerated createImageBitmap (with timeout so mobile WebView can never deadlock)
+      // Primary Decoder: Hardware-Accelerated createImageBitmap (clear timeout immediately to avoid timer leaks/GC jank)
       if (window.createImageBitmap) {
+        let bmpTimer = null;
         try {
           const bmp = await Promise.race([
             createImageBitmap(blob),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('bitmap_timeout')), 2500))
+            new Promise((_, reject) => { bmpTimer = setTimeout(() => reject(new Error('bitmap_timeout')), 2500); })
           ]);
+          if (bmpTimer) { clearTimeout(bmpTimer); bmpTimer = null; }
           if (bmp && bmp.width > 0 && bmp.height > 0) {
+            // Pipeline next frame transfer over Wi-Fi while GPU draws the decoded bitmap
+            sendFrameAck();
             if (el.screenCanvas.width !== bmp.width || el.screenCanvas.height !== bmp.height) {
               el.screenCanvas.width = bmp.width;
               el.screenCanvas.height = bmp.height;
@@ -3411,7 +3423,9 @@
             }
           }
           if (bmp && bmp.close) bmp.close();
-        } catch (bmpErr) {}
+        } catch (bmpErr) {
+          if (bmpTimer) { clearTimeout(bmpTimer); bmpTimer = null; }
+        }
       }
 
       // Secondary Decoder: HTML5 Image element fallback with timeout & per-frame isolated URL
@@ -3456,14 +3470,14 @@
     } catch (e) {
       console.warn('Frame render error:', e);
     } finally {
-      // Pace ACKs strictly after client decode/paint so TCP send buffers never queue old frames
-      try {
-        if (screenWs && screenWs.readyState === WebSocket.OPEN) {
-          screenWs.send('a');
-        }
-      } catch (ackErr) {}
+      // Ensure ACK always fires even on fallback/error so flow control never stalls
+      sendFrameAck();
       if (nextFrameBuffer) {
-        setTimeout(processNextScreenFrame, 0);
+        if (typeof queueMicrotask === 'function') {
+          queueMicrotask(processNextScreenFrame);
+        } else {
+          setTimeout(processNextScreenFrame, 0);
+        }
       } else {
         isDecodingScreen = false;
       }
@@ -9256,6 +9270,22 @@
   let audioConnecting = false;
   let audioSessionId = 0;
   let _audioWorkletModuleCtx = null;
+  let _audioWorkletModuleUrl = null;
+  let audioVisualizerData = null;
+  let audioVisualizerLastTs = 0;
+  let audioFallbackReadyTimer = null;
+  let audioHasStartedOnce = false;
+  let audioTargetMs = 90;
+  let audioRebufferMs = 65;
+  let audioCleanBlocks = 0;
+  let audioUnderrunCount = 0;
+  let audioSchedulerReady = false;
+  let audioSchedChunks = [];
+  let audioSchedFrames = 0;
+  let audioSchedRebufferFrames = 4096;
+  let audioSchedCleanFlushes = 0;
+  let audioSchedStarted = false;
+  let audioSchedNeedsFadeIn = true;
   const scheduledAudioSources = new Set();
 
   // Ultra-Low-Latency Jitter-Free Circular Ring Buffer Audio Engine
@@ -9281,7 +9311,9 @@
       try {
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (AudioContextClass) {
-          audioCtx = new AudioContextClass({ latencyHint: 'interactive' });
+          // On insecure HTTP LAN (no AudioWorklet), 'playback' prevents Android Chrome from forcing tiny glitchy burst sizes
+          const hint = window.isSecureContext ? 'interactive' : 'playback';
+          audioCtx = new AudioContextClass({ latencyHint: hint });
           audioGainNode = audioCtx.createGain();
           audioGainNode.gain.setValueAtTime(state.audioVolume || 1.0, audioCtx.currentTime);
           audioGainNode.connect(audioCtx.destination);
@@ -9359,7 +9391,7 @@
     }
   };
 
-  function updateVisualizerLoop() {
+  function updateVisualizerLoop(ts) {
     if (!audioStreamActive || !audioAnalyser) {
       const vuFill = document.getElementById('audio-vu-meter-fill');
       const vuDb = document.getElementById('audio-vu-meter-db');
@@ -9372,38 +9404,47 @@
       return;
     }
 
-    const bufferLength = audioAnalyser.frequencyBinCount;
-    const dataArray = new Uint8Array(bufferLength);
-    audioAnalyser.getByteFrequencyData(dataArray);
+    // Throttle DOM/layout VU updates to ~15 FPS and reuse Uint8Array so main-thread ScriptProcessorNode never crackles
+    const now = ts || performance.now();
+    if ((now - audioVisualizerLastTs) >= 66) {
+      audioVisualizerLastTs = now;
+      const bufferLength = audioAnalyser.frequencyBinCount;
+      if (!audioVisualizerData || audioVisualizerData.length !== bufferLength) {
+        audioVisualizerData = new Uint8Array(bufferLength);
+      }
+      audioAnalyser.getByteFrequencyData(audioVisualizerData);
 
-    let sum = 0;
-    for (let i = 0; i < bufferLength; i++) {
-      sum += dataArray[i];
-    }
-    const avg = sum / (bufferLength || 1);
-    const pct = Math.min(100, Math.round((avg / 255) * 100));
+      let sum = 0;
+      for (let i = 0; i < bufferLength; i++) {
+        sum += audioVisualizerData[i];
+      }
+      const avg = sum / (bufferLength || 1);
+      const pct = Math.min(100, Math.round((avg / 255) * 100));
 
-    const vuFill = document.getElementById('audio-vu-meter-fill');
-    const vuDb = document.getElementById('audio-vu-meter-db');
-    if (vuFill) vuFill.style.width = `${pct}%`;
-    if (vuDb) {
-      vuDb.textContent = pct > 0 ? `-${Math.max(0, Math.round(60 * (1 - pct / 100)))} dB` : '-inf dB';
+      const vuFill = document.getElementById('audio-vu-meter-fill');
+      const vuDb = document.getElementById('audio-vu-meter-db');
+      if (vuFill) vuFill.style.width = `${pct}%`;
+      if (vuDb) {
+        vuDb.textContent = pct > 0 ? `-${Math.max(0, Math.round(60 * (1 - pct / 100)))} dB` : '-inf dB';
+      }
     }
 
     audioVisualizerAnimId = requestAnimationFrame(updateVisualizerLoop);
   }
 
   function updateAudioUi(mode) {
-    const isConnecting = mode === 'connecting';
+    const isBuffering = mode === 'buffering';
+    const isConnecting = mode === 'connecting' || isBuffering;
     const isActive = mode === true;
     audioStreamActive = isActive || isConnecting;
 
     if (el.btnToggleAudioStream) {
-      el.btnToggleAudioStream.classList.remove('btn-yellow', 'btn-lime', 'btn-pink');
+      el.btnToggleAudioStream.classList.remove('btn-yellow', 'btn-lime', 'btn-pink', 'is-loading');
+      el.btnToggleAudioStream.setAttribute('aria-busy', isConnecting ? 'true' : 'false');
       if (isConnecting) {
-        el.btnToggleAudioStream.classList.add('btn-yellow');
-        if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<span class="neo-spinner" style="width:16px;height:16px;border-width:2.5px;border-color:rgba(15,23,42,0.22);border-top-color:#0f172a;display:inline-block;"></span>';
-        if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Starting Audio...';
+        el.btnToggleAudioStream.classList.add('btn-yellow', 'is-loading');
+        if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<span class="audio-btn-spinner" aria-hidden="true"></span>';
+        if (el.audioBtnLabel) el.audioBtnLabel.textContent = isBuffering ? 'Buffering Audio...' : 'Starting Audio...';
       } else if (isActive) {
         el.btnToggleAudioStream.classList.add('btn-pink');
         if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
@@ -9418,7 +9459,7 @@
     const audioStatusBadge = document.getElementById('audio-stream-status-badge') || el.audioStatusPill;
     if (audioStatusBadge) {
       if (isConnecting) {
-        audioStatusBadge.textContent = 'STARTING...';
+        audioStatusBadge.textContent = isBuffering ? 'BUFFERING...' : 'STARTING...';
         audioStatusBadge.className = 'mini-status-chip';
       } else {
         audioStatusBadge.textContent = isActive ? 'LIVE' : 'STANDBY';
@@ -9430,13 +9471,14 @@
     const vuDb = document.getElementById('audio-vu-meter-db');
     if (!isActive) {
       if (vuFill) vuFill.style.width = '0%';
-      if (vuDb) vuDb.textContent = isConnecting ? 'Buffering...' : '-inf dB';
+      if (vuDb) vuDb.textContent = isConnecting ? (isBuffering ? 'Buffering...' : 'Connecting...') : '-inf dB';
       if (audioVisualizerAnimId) {
         cancelAnimationFrame(audioVisualizerAnimId);
         audioVisualizerAnimId = null;
       }
     } else {
       if (audioAnalyser && !audioVisualizerAnimId) {
+        audioVisualizerLastTs = 0;
         updateVisualizerLoop();
       }
     }
@@ -9462,6 +9504,18 @@
       clearTimeout(audioConnectTimer);
       audioConnectTimer = null;
     }
+    if (audioFallbackReadyTimer) {
+      clearTimeout(audioFallbackReadyTimer);
+      audioFallbackReadyTimer = null;
+    }
+  }
+
+  function _markAudioPlaybackLive(session) {
+    if (session !== undefined && session !== audioSessionId) return;
+    if (!audioConnecting || userManuallyStoppedAudio) return;
+    _clearAudioConnectTimer();
+    audioConnecting = false;
+    updateAudioUi(true);
   }
 
   async function startAudioStream() {
@@ -9471,6 +9525,8 @@
       updateAudioUi(false);
       return;
     }
+    // Unlock and resume AudioContext synchronously inside the user's tap gesture before any reset or await
+    ensureAudioContext();
     // Keep audioCtx running during internal reset (never suspend right before resume!)
     stopAudioStream(false, false);
     const session = ++audioSessionId;
@@ -9563,13 +9619,10 @@
         if (audioCtx && audioCtx.state === 'suspended') {
           try { audioCtx.resume().catch(() => {}); } catch (e) {}
         }
-        setTimeout(() => {
-          if (session === audioSessionId && audioConnecting && !userManuallyStoppedAudio) {
-            _clearAudioConnectTimer();
-            audioConnecting = false;
-            updateAudioUi(true);
-          }
-        }, 250);
+        // Keep spinner active while transitioning from socket connect -> ring buffer fill
+        if (audioConnecting) {
+          updateAudioUi('buffering');
+        }
       };
 
       ws.onmessage = (event) => {
@@ -9592,16 +9645,17 @@
         }
 
         if (event.data instanceof ArrayBuffer) {
-          if (audioConnecting) {
-            _clearAudioConnectTimer();
-            audioConnecting = false;
-            updateAudioUi(true);
+          // Safe fallback timer: flip to LIVE if packets are flowing even on a silent/suspended AudioContext
+          if (audioConnecting && !audioFallbackReadyTimer) {
+            audioFallbackReadyTimer = setTimeout(() => {
+              _markAudioPlaybackLive(session);
+            }, 2200);
           }
           if (audioCtx && audioCtx.state === 'suspended') {
             try { audioCtx.resume().catch(() => {}); } catch (e) {}
           }
           if (!engineReady) {
-            if (pendingPcmChunks.length >= 12) pendingPcmChunks.shift();
+            if (pendingPcmChunks.length >= 16) pendingPcmChunks.shift();
             pendingPcmChunks.push(event.data);
             return;
           }
@@ -9666,16 +9720,14 @@
     audioWorkletReady = false;
 
     // 3. Permanent Solution: Dedicated Real-Time Audio Thread (AudioWorklet)
-    // Runs on dedicated high-priority OS audio thread, immune to 60 FPS video & trackpad swipes
+    // Skip addModule fetches immediately on insecure HTTP LAN contexts where audioWorklet is unavailable
     if (audioCtx.audioWorklet && typeof audioCtx.audioWorklet.addModule === 'function') {
       let moduleLoaded = (_audioWorkletModuleCtx === audioCtx);
 
-      // 1. Try static asset modules first (works across browser & Android WebView)
+      // 1. Try cached winning URL first, then static asset modules (works across HTTPS browser & Android WebView)
       if (!moduleLoaded) {
-        const moduleCandidates = [
-          'audio-worklet-processor.js',
-          '/audio-worklet-processor.js',
-        ];
+        const moduleCandidates = _audioWorkletModuleUrl ? [_audioWorkletModuleUrl] : [];
+        moduleCandidates.push('audio-worklet-processor.js', '/audio-worklet-processor.js');
         if (window.location.protocol.startsWith('http')) {
           const host = state.serverHost || window.location.hostname || '127.0.0.1';
           const port = getActiveServerPort();
@@ -9688,6 +9740,7 @@
             await audioCtx.audioWorklet.addModule(candidate);
             moduleLoaded = true;
             _audioWorkletModuleCtx = audioCtx;
+            _audioWorkletModuleUrl = candidate;
             break;
           } catch (e) {}
         }
@@ -9711,6 +9764,7 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
     this.channels = 2;
 
     this.isPrebuffering = true;
+    this.hasStartedOnce = false;
     this.fadeGain = 0.0;
     this.lastSampleL = 0.0;
     this.lastSampleR = 0.0;
@@ -9719,18 +9773,26 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
     this.targetRateMult = 1.0;
 
     this.TARGET_BUFFER_MS = 45;
-    this.DEADBAND_LOW_MS = 30;
-    this.DEADBAND_HIGH_MS = 65;
-    this.PREBUFFER_THRESHOLD_MS = 40;
-    this.REBUFFER_THRESHOLD_MS = 28;
     this.MAX_CEILING_MS = 110;
+    this.MIN_REBUFFER_MS = 38;
+    this.MAX_TARGET_MS = 145;
+    this.MAX_REBUFFER_MS = 115;
+    this.PREBUFFER_THRESHOLD_MS = 40;
+    this.targetBufferMs = this.TARGET_BUFFER_MS;
+    this.rebufferThresholdMs = this.MIN_REBUFFER_MS;
+    this.prebufferThresholdMs = this.PREBUFFER_THRESHOLD_MS;
+    this.cleanBlocks = 0;
+    this.underrunCount = 0;
+    this.lastStateReport = -1;
 
     this.port.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;
       if (msg.type === 'cfg') {
-        this.srcRate = msg.sampleRate || 48000;
-        this.channels = msg.channels || 2;
+        const sr = Number(msg.sampleRate);
+        const ch = Number(msg.channels);
+        this.srcRate = (Number.isFinite(sr) && sr >= 8000) ? sr : 48000;
+        this.channels = (ch === 1 || ch === 2) ? ch : 2;
         return;
       }
       if (msg.type === 'reset') {
@@ -9739,16 +9801,26 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
         this.available = 0;
         this.fracPos = 0.0;
         this.isPrebuffering = true;
+        this.hasStartedOnce = false;
         this.fadeGain = 0.0;
         this.lastSampleL = 0.0;
         this.lastSampleR = 0.0;
         this.currentRateMult = 1.0;
         this.targetRateMult = 1.0;
+        this.targetBufferMs = this.TARGET_BUFFER_MS;
+        this.rebufferThresholdMs = this.MIN_REBUFFER_MS;
+        this.prebufferThresholdMs = this.PREBUFFER_THRESHOLD_MS;
+        this.cleanBlocks = 0;
+        this.underrunCount = 0;
+        this.lastStateReport = -1;
         return;
       }
       if (msg instanceof ArrayBuffer) {
-        const int16 = new Int16Array(msg);
-        const ch = this.channels;
+        if (msg.byteLength < 2) return;
+        const evenLen = msg.byteLength & ~1;
+        const buf = evenLen === msg.byteLength ? msg : msg.slice(0, evenLen);
+        const int16 = new Int16Array(buf);
+        const ch = this.channels === 1 ? 1 : 2;
         const frames = Math.floor(int16.length / ch);
         if (frames <= 0) return;
         for (let i = 0; i < frames; i++) {
@@ -9774,9 +9846,8 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
     const baseRatio = this.srcRate / hwRate;
     const bufferedMs = (this.available / this.srcRate) * 1000;
 
-    const neededThreshold = this.isPrebuffering ? 
-      Math.round(this.srcRate * (this.PREBUFFER_THRESHOLD_MS / 1000)) : 
-      Math.round(this.srcRate * (this.REBUFFER_THRESHOLD_MS / 1000));
+    const neededMs = this.hasStartedOnce ? this.rebufferThresholdMs : this.prebufferThresholdMs;
+    const neededThreshold = Math.round(this.srcRate * (neededMs / 1000));
 
     if (this.isPrebuffering) {
       if (this.available < neededThreshold) {
@@ -9785,6 +9856,11 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
         return true;
       }
       this.isPrebuffering = false;
+      this.hasStartedOnce = true;
+      if (this.lastStateReport !== 1) {
+        this.lastStateReport = 1;
+        try { this.port.postMessage({ type: 'state', playing: true, bufferedMs: Math.round(bufferedMs), targetMs: Math.round(this.targetBufferMs), underruns: this.underrunCount }); } catch (e) {}
+      }
     }
 
     if (this.available <= 2) {
@@ -9801,11 +9877,27 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
       this.lastSampleL = 0.0;
       this.lastSampleR = 0.0;
       this.isPrebuffering = true;
+      this.cleanBlocks = 0;
+      this.underrunCount++;
+      this.targetBufferMs = Math.min(this.MAX_TARGET_MS, this.targetBufferMs + 18);
+      this.rebufferThresholdMs = Math.min(this.MAX_REBUFFER_MS, this.rebufferThresholdMs + 14);
+      if (this.lastStateReport !== 0) {
+        this.lastStateReport = 0;
+        try { this.port.postMessage({ type: 'state', playing: false, bufferedMs: Math.round(bufferedMs), targetMs: Math.round(this.targetBufferMs), underruns: this.underrunCount }); } catch (e) {}
+      }
       return true;
     }
 
-    if (bufferedMs > this.MAX_CEILING_MS) {
-      const targetFrames = Math.round(this.srcRate * (this.TARGET_BUFFER_MS / 1000));
+    this.cleanBlocks++;
+    if (this.cleanBlocks >= 3600) {
+      this.cleanBlocks = 0;
+      if (this.targetBufferMs > this.TARGET_BUFFER_MS) this.targetBufferMs = Math.max(this.TARGET_BUFFER_MS, this.targetBufferMs - 8);
+      if (this.rebufferThresholdMs > this.MIN_REBUFFER_MS) this.rebufferThresholdMs = Math.max(this.MIN_REBUFFER_MS, this.rebufferThresholdMs - 6);
+    }
+
+    const maxCeilingMs = Math.max(this.MAX_CEILING_MS, this.targetBufferMs + 65);
+    if (bufferedMs > maxCeilingMs) {
+      const targetFrames = Math.round(this.srcRate * (this.targetBufferMs / 1000));
       const excess = this.available - targetFrames;
       if (excess > 0) {
         this.readPos = (this.readPos + excess) % this.RING_SIZE;
@@ -9813,10 +9905,12 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
       }
     }
 
-    if (bufferedMs > this.DEADBAND_HIGH_MS) {
-      this.targetRateMult = 1.0 + Math.min(0.012, (bufferedMs - this.DEADBAND_HIGH_MS) * 0.00015);
-    } else if (bufferedMs < this.DEADBAND_LOW_MS) {
-      this.targetRateMult = 1.0 - Math.min(0.012, (this.DEADBAND_LOW_MS - bufferedMs) * 0.00015);
+    const deadLow = this.targetBufferMs - 20;
+    const deadHigh = this.targetBufferMs + 30;
+    if (bufferedMs > deadHigh) {
+      this.targetRateMult = 1.0 + Math.min(0.006, (bufferedMs - deadHigh) * 0.00008);
+    } else if (bufferedMs < deadLow) {
+      this.targetRateMult = 1.0 - Math.min(0.006, (deadLow - bufferedMs) * 0.00008);
     } else {
       this.targetRateMult = 1.0;
     }
@@ -9875,6 +9969,14 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
             numberOfOutputs: 1,
             outputChannelCount: [2]
           });
+          const workletSession = audioSessionId;
+          audioWorkletNode.port.onmessage = (ev) => {
+            const d = ev.data;
+            if (!d || d.type !== 'state' || workletSession !== audioSessionId || userManuallyStoppedAudio) return;
+            if (d.playing) {
+              _markAudioPlaybackLive(workletSession);
+            }
+          };
           if (audioAnalyser) {
             audioWorkletNode.connect(audioAnalyser);
           } else if (audioGainNode) {
@@ -9890,7 +9992,21 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       }
     }
 
-    // Fallback: Resampled continuous ScriptProcessorNode
+    // Hardware-clocked batched AudioBufferSourceNode scheduler (works on insecure http:// LAN off the main thread!)
+    if (audioCtx && typeof audioCtx.createBufferSource === 'function' && typeof audioCtx.createBuffer === 'function') {
+      audioSchedChunks = [];
+      audioSchedFrames = 0;
+      audioSchedRebufferFrames = 4096; // ~85ms @ 48kHz fast initial cushion
+      audioSchedCleanFlushes = 0;
+      audioSchedStarted = false;
+      audioSchedNeedsFadeIn = true;
+      nextAudioPlayTime = 0;
+      audioSchedulerReady = true;
+      console.log('[PCDeck Audio] Native AudioBufferSourceNode Scheduler active (HTTP LAN zero-jitter mode)!');
+      return;
+    }
+
+    // Last-resort fallback: Resampled continuous ScriptProcessorNode
     setupContinuousAudioProcessor();
   }
 
@@ -9913,10 +10029,16 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     audioFadeGain = 0.0;
     audioCurrentRateMult = 1.0;
     audioTargetRateMult = 1.0;
+    audioHasStartedOnce = false;
+    audioTargetMs = 90;
+    audioRebufferMs = 65;
+    audioCleanBlocks = 0;
+    audioUnderrunCount = 0;
     isAudioPrebuffering = true;
+    const spSession = audioSessionId;
 
     try {
-      // 2048 buffer gives main UI thread plenty of breathing room (~42ms)
+      // 2048 buffer gives main UI thread plenty of breathing room (~42ms) on HTTP LAN fallback
       const node = audioCtx.createScriptProcessor(2048, 0, 2);
       audioContinuousNode = node;
 
@@ -9931,11 +10053,9 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         const baseRatio = srcRate / hwRate;
         const bufferedMs = (audioRingAvailable / srcRate) * 1000;
 
-        // On HTTP LAN (no AudioWorklet), ScriptProcessorNode fires in 42.67ms blocks (2048 @ 48kHz),
-        // so widen buffer cushion and keep PLL drift gentle (0.4%) to eliminate jitter & pitch-warble echo.
-        const neededThreshold = isAudioPrebuffering ?
-          Math.round(srcRate * 0.110) :
-          Math.round(srcRate * 0.085);
+        // Adaptive jitter cushion for main-thread ScriptProcessorNode: starts fast (85ms), widens smoothly on underruns (up to 190ms)
+        const neededMs = audioHasStartedOnce ? audioRebufferMs : 85;
+        const neededThreshold = Math.round(srcRate * (neededMs / 1000));
 
         if (isAudioPrebuffering) {
           if (audioRingAvailable < neededThreshold) {
@@ -9944,9 +10064,13 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
             return;
           }
           isAudioPrebuffering = false;
+          audioHasStartedOnce = true;
+          if (audioConnecting && spSession === audioSessionId) {
+            setTimeout(() => _markAudioPlaybackLive(spSession), 0);
+          }
         }
 
-        // 2. Buffer Underrun / Starvation Handling
+        // 2. Buffer Underrun / Starvation Handling + adaptive expansion
         if (audioRingAvailable <= 2) {
           for (let i = 0; i < bufLen; i++) {
             if (audioFadeGain > 0.0) {
@@ -9961,23 +10085,38 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
           audioLastSampleL = 0.0;
           audioLastSampleR = 0.0;
           isAudioPrebuffering = true;
+          audioCleanBlocks = 0;
+          audioUnderrunCount++;
+          audioTargetMs = Math.min(190, audioTargetMs + 22);
+          audioRebufferMs = Math.min(160, audioRebufferMs + 18);
           return;
         }
 
-        // 3. Ceiling Safety: Drain stale backlog (>260ms)
-        if (bufferedMs > 260) {
-          const excess = audioRingAvailable - Math.round(srcRate * 0.110);
+        // Gently tighten buffer back toward 90ms after ~10s of clean playback (~235 blocks @ 42.67ms)
+        audioCleanBlocks++;
+        if (audioCleanBlocks >= 235) {
+          audioCleanBlocks = 0;
+          if (audioTargetMs > 90) audioTargetMs = Math.max(90, audioTargetMs - 10);
+          if (audioRebufferMs > 65) audioRebufferMs = Math.max(65, audioRebufferMs - 8);
+        }
+
+        // 3. Ceiling Safety: Drain stale backlog
+        const maxCeilingMs = Math.max(220, audioTargetMs + 110);
+        if (bufferedMs > maxCeilingMs) {
+          const excess = audioRingAvailable - Math.round(srcRate * (audioTargetMs / 1000));
           if (excess > 0) {
             audioRingReadPos = (audioRingReadPos + excess) % AUDIO_RING_BUFFER_SIZE;
             audioRingAvailable -= excess;
           }
         }
 
-        // 4. Gentle PLL Drift Tracking with Wide Deadband [55ms, 180ms] (no audible chorus/warble)
-        if (bufferedMs > 180) {
-          audioTargetRateMult = 1.0 + Math.min(0.004, (bufferedMs - 180) * 0.00005);
-        } else if (bufferedMs < 55) {
-          audioTargetRateMult = 1.0 - Math.min(0.004, (55 - bufferedMs) * 0.00005);
+        // 4. Gentle PLL Drift Tracking with Wide Deadband (max +-0.4%, zero audible pitch wobble)
+        const deadLow = audioTargetMs - 25;
+        const deadHigh = audioTargetMs + 45;
+        if (bufferedMs > deadHigh) {
+          audioTargetRateMult = 1.0 + Math.min(0.004, (bufferedMs - deadHigh) * 0.00005);
+        } else if (bufferedMs < deadLow) {
+          audioTargetRateMult = 1.0 - Math.min(0.004, (deadLow - bufferedMs) * 0.00005);
         } else {
           audioTargetRateMult = 1.0;
         }
@@ -10031,19 +10170,148 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     }
   }
 
+  function enqueueScheduledPcmChunk(arrayBuffer) {
+    if (!audioCtx || !audioStreamActive || !arrayBuffer || arrayBuffer.byteLength < 2) return;
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+      // Do not advance scheduling cursor while ctx.currentTime is frozen; keep bounded tail so playback starts fresh
+      const ch = audioChannels === 1 ? 1 : 2;
+      const frameBytes = ch * 2;
+      const usableLen = arrayBuffer.byteLength - (arrayBuffer.byteLength % frameBytes);
+      if (usableLen <= 0) return;
+      const frames = usableLen / frameBytes;
+      const copy = usableLen === arrayBuffer.byteLength ? arrayBuffer : arrayBuffer.slice(0, usableLen);
+      audioSchedChunks.push(copy);
+      audioSchedFrames += frames;
+      while (audioSchedFrames > 8192 && audioSchedChunks.length > 1) {
+        const dropped = audioSchedChunks.shift();
+        audioSchedFrames -= dropped.byteLength / frameBytes;
+      }
+      return;
+    }
+
+    const ch = audioChannels === 1 ? 1 : 2;
+    const frameBytes = ch * 2;
+    const usableLen = arrayBuffer.byteLength - (arrayBuffer.byteLength % frameBytes);
+    if (usableLen <= 0) return;
+    const frames = usableLen / frameBytes;
+    const copy = usableLen === arrayBuffer.byteLength ? arrayBuffer : arrayBuffer.slice(0, usableLen);
+    audioSchedChunks.push(copy);
+    audioSchedFrames += frames;
+
+    const now = audioCtx.currentTime;
+    const sr = (Number.isFinite(audioSampleRate) && audioSampleRate >= 8000) ? audioSampleRate : 48000;
+
+    // Drain excessive queued backlog (>300ms) if tab was suspended
+    if (audioSchedStarted && nextAudioPlayTime > 0 && (nextAudioPlayTime - now) > 0.30) {
+      audioSchedChunks = [];
+      audioSchedFrames = 0;
+      nextAudioPlayTime = 0;
+      audioSchedStarted = false;
+      audioSchedNeedsFadeIn = true;
+      return;
+    }
+
+    // Detect underrun / initial start and wait for adaptive prebuffer cushion (~85ms -> up to 170ms on jittery links)
+    const isStarved = !audioSchedStarted || nextAudioPlayTime < (now + 0.005);
+    if (isStarved) {
+      if (audioSchedFrames < audioSchedRebufferFrames) return;
+      if (audioSchedStarted) {
+        audioSchedRebufferFrames = Math.min(8192, audioSchedRebufferFrames + 1024);
+        audioSchedCleanFlushes = 0;
+      }
+      nextAudioPlayTime = now + 0.035;
+      audioSchedStarted = true;
+      audioSchedNeedsFadeIn = true;
+    } else {
+      // Steady-state: batch ~42.7ms (2048 frames) per AudioBuffer for native C++ glitch-free playback
+      if (audioSchedFrames < 2048) return;
+      audioSchedCleanFlushes++;
+      if (audioSchedCleanFlushes >= 240 && audioSchedRebufferFrames > 4096) {
+        audioSchedCleanFlushes = 0;
+        audioSchedRebufferFrames = Math.max(4096, audioSchedRebufferFrames - 512);
+      }
+    }
+
+    const totalFrames = audioSchedFrames;
+    const pending = audioSchedChunks;
+    audioSchedChunks = [];
+    audioSchedFrames = 0;
+    if (totalFrames <= 0 || pending.length === 0) return;
+
+    try {
+      const audioBuf = audioCtx.createBuffer(ch, totalFrames, sr);
+      const ch0 = audioBuf.getChannelData(0);
+      const ch1 = ch > 1 ? audioBuf.getChannelData(1) : null;
+      let offset = 0;
+      for (let c = 0; c < pending.length; c++) {
+        const view = new Int16Array(pending[c]);
+        const n = Math.floor(view.length / ch);
+        for (let i = 0; i < n; i++) {
+          ch0[offset] = view[i * ch] / 32768.0;
+          if (ch1) ch1[offset] = view[i * ch + 1] / 32768.0;
+          offset++;
+        }
+      }
+      // Micro 64-sample fade-in on start/recovery prevents clicks without coloring music
+      if (audioSchedNeedsFadeIn) {
+        const fadeLen = Math.min(64, totalFrames);
+        for (let i = 0; i < fadeLen; i++) {
+          const g = i / fadeLen;
+          ch0[i] *= g;
+          if (ch1) ch1[i] *= g;
+        }
+        audioSchedNeedsFadeIn = false;
+      }
+
+      const src = audioCtx.createBufferSource();
+      src.buffer = audioBuf;
+      if (audioAnalyser) {
+        src.connect(audioAnalyser);
+      } else if (audioGainNode) {
+        src.connect(audioGainNode);
+      } else {
+        src.connect(audioCtx.destination);
+      }
+      scheduledAudioSources.add(src);
+      src.onended = () => {
+        scheduledAudioSources.delete(src);
+        try { src.disconnect(); } catch (e) {}
+      };
+      const startAt = Math.max(audioCtx.currentTime + 0.002, nextAudioPlayTime);
+      src.start(startAt);
+      nextAudioPlayTime = startAt + audioBuf.duration;
+
+      if (audioConnecting) {
+        _markAudioPlaybackLive(audioSessionId);
+      }
+    } catch (e) {
+      console.warn('[PCDeck Audio] AudioBuffer schedule fallback:', e);
+      audioSchedulerReady = false;
+      setupContinuousAudioProcessor();
+    }
+  }
+
   function playPcmChunk(arrayBuffer) {
-    if (!audioCtx || !audioStreamActive) return;
+    if (!audioCtx || !audioStreamActive || !arrayBuffer || arrayBuffer.byteLength < 2) return;
+    if (audioSchedulerReady) {
+      enqueueScheduledPcmChunk(arrayBuffer);
+      return;
+    }
     if (audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {});
     }
 
-    const int16Array = new Int16Array(arrayBuffer);
-    const numFrames = Math.floor(int16Array.length / audioChannels);
+    const evenLen = arrayBuffer.byteLength & ~1;
+    const buf = evenLen === arrayBuffer.byteLength ? arrayBuffer : arrayBuffer.slice(0, evenLen);
+    const int16Array = new Int16Array(buf);
+    const ch = audioChannels === 1 ? 1 : 2;
+    const numFrames = Math.floor(int16Array.length / ch);
     if (numFrames <= 0) return;
 
     for (let i = 0; i < numFrames; i++) {
-      const sL = int16Array[i * audioChannels] / 32768.0;
-      const sR = audioChannels > 1 ? int16Array[i * audioChannels + 1] / 32768.0 : sL;
+      const sL = int16Array[i * ch] / 32768.0;
+      const sR = ch > 1 ? int16Array[i * ch + 1] / 32768.0 : sL;
 
       audioRingBufferL[audioRingWritePos] = sL;
       audioRingBufferR[audioRingWritePos] = sR;
@@ -10063,6 +10331,21 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       try { audioContinuousNode.disconnect(); } catch (e) {}
       audioContinuousNode = null;
     }
+    if (scheduledAudioSources.size > 0) {
+      scheduledAudioSources.forEach((src) => {
+        try { src.onended = null; src.stop(0); } catch (e) {}
+        try { src.disconnect(); } catch (e) {}
+      });
+      scheduledAudioSources.clear();
+    }
+    audioSchedulerReady = false;
+    audioSchedChunks = [];
+    audioSchedFrames = 0;
+    audioSchedRebufferFrames = 4096;
+    audioSchedCleanFlushes = 0;
+    audioSchedStarted = false;
+    audioSchedNeedsFadeIn = true;
+    nextAudioPlayTime = 0;
     audioRingWritePos = 0;
     audioRingReadPos = 0;
     audioRingAvailable = 0;
