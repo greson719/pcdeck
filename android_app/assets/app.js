@@ -9451,6 +9451,16 @@
   let audioVisualizerData = null;
   let audioVisualizerLastTs = 0;
   let audioFallbackReadyTimer = null;
+  let audioWatchdogTimer = null;
+  let audioLastPcmAt = 0;
+  let audioAutoRecoveries = 0;
+  let audioNativeDisabledSession = false;
+  let audioNativeFailures = 0;
+  let audioWorkletBrokenSession = false;
+  let audioWorkletInitAt = 0;
+  let audioWorkletStartedPlaying = false;
+  let audioMutedWarnedSession = false;
+  let audioUsingNative = false;
   let audioHasStartedOnce = false;
   let audioTargetMs = 90;
   let audioRebufferMs = 65;
@@ -9520,7 +9530,13 @@
       window._pcdeckAudioGestureBound = true;
       const resumeOnGesture = () => {
         if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed' && (audioStreamActive || audioConnecting)) {
-          try { audioCtx.resume().catch(() => {}); } catch (e) {}
+          try {
+            audioCtx.resume().then(() => {
+              if (audioCtx && audioCtx.state === 'running' && (audioStreamActive || audioConnecting) && !userManuallyStoppedAudio && audioLastPcmAt > 0) {
+                _markAudioPlaybackLive(audioSessionId);
+              }
+            }).catch(() => {});
+          } catch (e) {}
         }
       };
       document.addEventListener('pointerdown', resumeOnGesture, { passive: true });
@@ -9551,12 +9567,47 @@
     }
   }
 
+  // Closed-loop health feedback from Android native TCP :8003 AudioTrack thread
+  window.onNativeAudioState = (evState, detail) => {
+    if (userManuallyStoppedAudio || (!audioStreamActive && !audioConnecting)) return;
+    if (evState === 'live') {
+      audioLastPcmAt = Date.now();
+      audioNativeFailures = 0;
+      audioAutoRecoveries = 0;
+      if (audioConnecting) {
+        _markAudioPlaybackLive(audioSessionId);
+        showToast('PC Audio Active (Hardware Direct)', 'success');
+      }
+      return;
+    }
+    if (evState === 'error' || evState === 'ended') {
+      console.warn('[PCDeck Audio] Native audio event:', evState, detail);
+      audioNativeFailures++;
+      if (audioNativeFailures >= 2) {
+        audioNativeDisabledSession = true;
+        showToast('Switching to backup WebAudio...', 'info');
+        startAudioStream(true, true);
+      } else if (state.connected && audioAutoRecoveries < 3) {
+        audioAutoRecoveries++;
+        const errSession = audioSessionId;
+        setTimeout(() => {
+          if (errSession === audioSessionId && !userManuallyStoppedAudio && state.connected && (audioStreamActive || audioConnecting)) {
+            startAudioStream(true, true);
+          }
+        }, 350);
+      } else {
+        stopAudioStream(true);
+        showToast('PC audio disconnected — tap Listen to PC', 'warn');
+      }
+    }
+  };
+
   // Native Android & WebAudio Audio Level Callback (Mic-Style Single VU Meter)
   window.onNativeAudioVu = (pct) => {
     if (!audioStreamActive && !audioConnecting) return;
+    audioLastPcmAt = Date.now();
     if (audioConnecting) {
-      audioConnecting = false;
-      updateAudioUi(true);
+      _markAudioPlaybackLive(audioSessionId);
     }
     const level = Math.max(0, Math.min(100, pct || 0));
     const vuFill = document.getElementById('audio-vu-meter-fill');
@@ -9609,15 +9660,20 @@
   }
 
   function updateAudioUi(mode) {
+    const isNeedsTap = mode === 'tap';
     const isBuffering = mode === 'buffering';
     const isConnecting = mode === 'connecting' || isBuffering;
     const isActive = mode === true;
-    audioStreamActive = isActive || isConnecting;
+    audioStreamActive = isActive || isConnecting || isNeedsTap;
 
     if (el.btnToggleAudioStream) {
       el.btnToggleAudioStream.classList.remove('btn-yellow', 'btn-lime', 'btn-pink', 'is-loading');
       el.btnToggleAudioStream.setAttribute('aria-busy', isConnecting ? 'true' : 'false');
-      if (isConnecting) {
+      if (isNeedsTap) {
+        el.btnToggleAudioStream.classList.add('btn-yellow');
+        if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+        if (el.audioBtnLabel) el.audioBtnLabel.textContent = 'Tap to Enable Sound';
+      } else if (isConnecting) {
         el.btnToggleAudioStream.classList.add('btn-yellow', 'is-loading');
         if (el.audioBtnIcon) el.audioBtnIcon.innerHTML = '<span class="audio-btn-spinner" aria-hidden="true"></span>';
         if (el.audioBtnLabel) el.audioBtnLabel.textContent = isBuffering ? 'Buffering Audio...' : 'Starting Audio...';
@@ -9634,7 +9690,10 @@
 
     const audioStatusBadge = document.getElementById('audio-stream-status-badge') || el.audioStatusPill;
     if (audioStatusBadge) {
-      if (isConnecting) {
+      if (isNeedsTap) {
+        audioStatusBadge.textContent = 'TAP SCREEN';
+        audioStatusBadge.className = 'mini-status-chip';
+      } else if (isConnecting) {
         audioStatusBadge.textContent = isBuffering ? 'BUFFERING...' : 'STARTING...';
         audioStatusBadge.className = 'mini-status-chip';
       } else {
@@ -9661,6 +9720,17 @@
   }
 
   function toggleAudioStreaming(forceState) {
+    if (forceState === undefined && el.audioBtnLabel && el.audioBtnLabel.textContent === 'Tap to Enable Sound') {
+      ensureAudioContext();
+      if (audioCtx && audioCtx.state === 'running') {
+        _markAudioPlaybackLive(audioSessionId);
+      } else if (audioCtx && typeof audioCtx.resume === 'function') {
+        audioCtx.resume().then(() => {
+          if (audioCtx && audioCtx.state === 'running') _markAudioPlaybackLive(audioSessionId);
+        }).catch(() => {});
+      }
+      return;
+    }
     const isCurrentlyActive = audioStreamActive || audioConnecting;
     const target = forceState !== undefined ? forceState : !isCurrentlyActive;
     if (target) {
@@ -9686,20 +9756,96 @@
     }
   }
 
+  function _stopAudioWatchdog() {
+    if (audioWatchdogTimer) {
+      clearInterval(audioWatchdogTimer);
+      audioWatchdogTimer = null;
+    }
+  }
+
+  function _startAudioWatchdog(session) {
+    _stopAudioWatchdog();
+    const startedAt = Date.now();
+    audioWatchdogTimer = setInterval(() => {
+      if (session !== audioSessionId || userManuallyStoppedAudio || (!audioStreamActive && !audioConnecting)) {
+        _stopAudioWatchdog();
+        return;
+      }
+      if (!state.connected) return;
+      const now = Date.now();
+
+      // Browser path self-checks
+      if (!audioUsingNative && !html5AudioFallback) {
+        // 1. Honest status when mobile browser suspends/interrupts AudioContext
+        if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
+          if (el.audioBtnLabel && el.audioBtnLabel.textContent !== 'Tap to Enable Sound') {
+            audioConnecting = false;
+            updateAudioUi('tap');
+          }
+          return;
+        }
+        // 2. Detect silent AudioWorklet (PCM arriving, worklet never reported playing:true) -> auto-downgrade to native scheduler
+        if (audioWorkletReady && audioWorkletNode && !audioWorkletStartedPlaying && audioLastPcmAt > 0 && (now - audioLastPcmAt) < 1000 && audioWorkletInitAt > 0 && (now - audioWorkletInitAt) > 1200) {
+          console.warn('[PCDeck Audio] AudioWorklet silent >1.2s — auto-switching to AudioBuffer scheduler');
+          audioWorkletBrokenSession = true;
+          _audioWorkletModuleCtx = null;
+          audioWorkletReady = false;
+          try { audioWorkletNode.disconnect(); } catch (e) {}
+          audioWorkletNode = null;
+          _enableAudioBufferScheduler();
+          return;
+        }
+      }
+
+      // 3. Reset recovery counter once stream runs healthy for >6s
+      if (!audioConnecting && audioLastPcmAt > 0 && (now - startedAt) > 6000 && (now - audioLastPcmAt) < 1500) {
+        audioAutoRecoveries = 0;
+      }
+
+      // 4. Dead-stream detection (zero PCM packets / native VU heartbeat for >2.8s)
+      const lastAlive = audioLastPcmAt > 0 ? audioLastPcmAt : startedAt;
+      if (!html5AudioFallback && (now - lastAlive) > 2800) {
+        if (audioAutoRecoveries < 3) {
+          audioAutoRecoveries++;
+          console.warn('[PCDeck Audio] Stream stalled >2.8s — auto-recovering attempt', audioAutoRecoveries);
+          if (audioUsingNative && audioNativeFailures >= 1) {
+            audioNativeDisabledSession = true;
+          }
+          startAudioStream(true, true);
+        } else {
+          stopAudioStream(true);
+          showToast('PC audio stalled — tap Listen to PC to retry', 'warn');
+        }
+      }
+    }, 1000);
+  }
+
   function _markAudioPlaybackLive(session) {
     if (session !== undefined && session !== audioSessionId) return;
-    if (!audioConnecting || userManuallyStoppedAudio) return;
+    if (userManuallyStoppedAudio) return;
+    if (!audioUsingNative && audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
+      _clearAudioConnectTimer();
+      audioConnecting = false;
+      updateAudioUi('tap');
+      return;
+    }
+    if (!audioConnecting && audioStreamActive && el.audioBtnLabel && el.audioBtnLabel.textContent === 'Stop Audio') return;
     _clearAudioConnectTimer();
     audioConnecting = false;
     updateAudioUi(true);
   }
 
-  async function startAudioStream(isRetry = false) {
+  async function startAudioStream(isRetry = false, isAutoRecovery = false) {
     if (!state.connected || !state.serverHost) {
       audioConnecting = false;
       audioStreamActive = false;
       updateAudioUi(false);
       return;
+    }
+    if (!isAutoRecovery) {
+      audioAutoRecoveries = 0;
+      audioNativeFailures = 0;
+      audioMutedWarnedSession = false;
     }
     // Unlock and resume AudioContext synchronously inside the user's tap gesture before any reset or await
     ensureAudioContext();
@@ -9708,13 +9854,38 @@
     const session = ++audioSessionId;
     userManuallyStoppedAudio = false;
     audioConnecting = true;
+    audioLastPcmAt = 0;
+    audioUsingNative = false;
+    audioWorkletStartedPlaying = false;
+    audioWorkletInitAt = 0;
     updateAudioUi('connecting');
     _clearAudioConnectTimer();
+    _startAudioWatchdog(session);
+
+    // Non-blocking PC speaker mute check so silent Realtek loopback never looks mysteriously broken
+    if (!audioMutedWarnedSession) {
+      const pHost = state.serverHost || window.location.hostname || '127.0.0.1';
+      const pPort = getActiveServerPort();
+      const pProto = (window.location.protocol === 'https:' || String(pPort) === '8443') ? 'https:' : 'http:';
+      fetch(`${pProto}//${pHost}:${pPort}/api/audio/status`, { cache: 'no-store' })
+        .then(r => r.json())
+        .then(d => {
+          if (d && d.muted === true && session === audioSessionId && !userManuallyStoppedAudio && !audioMutedWarnedSession) {
+            audioMutedWarnedSession = true;
+            showToast('PC speakers are muted — unmute PC to hear audio', 'warn');
+          }
+        })
+        .catch(() => {});
+    }
+
     audioConnectTimer = setTimeout(() => {
       if (session === audioSessionId && audioConnecting && !userManuallyStoppedAudio) {
-        if (audioWs && audioWs.readyState === WebSocket.OPEN) {
-          audioConnecting = false;
-          updateAudioUi(true);
+        if (audioLastPcmAt > 0) {
+          _markAudioPlaybackLive(session);
+        } else if (audioAutoRecoveries < 3) {
+          audioAutoRecoveries++;
+          if (audioUsingNative) audioNativeDisabledSession = true;
+          startAudioStream(true, true);
         } else {
           stopAudioStream(true);
           showToast('PC audio stream timed out. Check connection.', 'warn');
@@ -9722,23 +9893,19 @@
       }
     }, 6500);
 
-    // 1. Native Android Low-Latency Hardware Audio Engine (AudioRelay grade)
-    if (window.AndroidApp && typeof window.AndroidApp.startNativeAudioStream === 'function') {
+    // 1. Native Android Low-Latency Hardware Audio Engine (AudioRelay grade) with auto-fallback to WebAudio
+    if (!audioNativeDisabledSession && window.AndroidApp && typeof window.AndroidApp.startNativeAudioStream === 'function') {
       try {
         const targetHost = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
         const ok = window.AndroidApp.startNativeAudioStream(targetHost, 8003);
         if (ok) {
-          setTimeout(() => {
-            if (session === audioSessionId && audioConnecting && !userManuallyStoppedAudio) {
-              audioConnecting = false;
-              updateAudioUi(true);
-              showToast('PC Audio Active (Hardware Direct)', 'success');
-            }
-          }, 320);
+          audioUsingNative = true;
+          // Wait for Java onNativeAudioState('live') or onNativeAudioVu instead of blindly declaring LIVE
           return;
         }
       } catch (eNative) {
         console.warn('[Audio] Native audio start failed, falling back to WebAudio:', eNative);
+        audioNativeDisabledSession = true;
       }
     }
 
@@ -9824,7 +9991,8 @@
         }
 
         if (event.data instanceof ArrayBuffer) {
-          // Safe fallback timer: flip to LIVE if packets are flowing, or warn promptly if AudioContext stayed suspended/interrupted
+          audioLastPcmAt = Date.now();
+          // Safe fallback timer: flip to LIVE if packets are flowing and context is running, or warn promptly if suspended
           if (audioConnecting && !audioFallbackReadyTimer) {
             audioFallbackReadyTimer = setTimeout(() => {
               if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
@@ -9857,8 +10025,18 @@
 
       ws.onclose = () => {
         if (session !== audioSessionId) return;
-        audioConnecting = false;
         if (html5AudioFallback) return;
+        if (!userManuallyStoppedAudio && state.connected && audioAutoRecoveries < 3) {
+          audioAutoRecoveries++;
+          const backoff = Math.min(2000, 350 * audioAutoRecoveries);
+          setTimeout(() => {
+            if (session === audioSessionId && !userManuallyStoppedAudio && state.connected) {
+              startAudioStream(true, true);
+            }
+          }, backoff);
+          return;
+        }
+        audioConnecting = false;
         if (audioStreamActive && !userManuallyStoppedAudio) {
           stopAudioStream(true);
         }
@@ -9878,7 +10056,7 @@
             // Retry WS once quickly before falling back to high-latency HTML5 <audio> WAV buffering
             setTimeout(() => {
               if (session === audioSessionId && !userManuallyStoppedAudio && state.connected) {
-                startAudioStream(true);
+                startAudioStream(true, true);
               }
             }, 300);
           } else {
@@ -9957,7 +10135,7 @@
 
     // Only instantiate AudioWorklet synchronously inside the user tap once its module is already loaded.
     // On first HTTPS tap, waiting on addModule() loses mobile browser user-activation and can leave output silent!
-    if (audioCtx.audioWorklet && typeof audioCtx.audioWorklet.addModule === 'function') {
+    if (!audioWorkletBrokenSession && audioCtx.audioWorklet && typeof audioCtx.audioWorklet.addModule === 'function') {
       if (_audioWorkletModuleCtx === audioCtx) {
         try {
           audioWorkletNode = new AudioWorkletNode(audioCtx, 'pcdeck-audio-player-worklet', {
@@ -9969,6 +10147,8 @@
           audioWorkletNode.onprocessorerror = () => {
             if (workletSession !== audioSessionId) return;
             console.warn('[PCDeck Audio] AudioWorklet processor error — falling back to AudioBuffer scheduler');
+            audioWorkletBrokenSession = true;
+            _audioWorkletModuleCtx = null;
             audioWorkletReady = false;
             try { audioWorkletNode.disconnect(); } catch (e) {}
             audioWorkletNode = null;
@@ -9978,6 +10158,7 @@
             const d = ev.data;
             if (!d || d.type !== 'state' || workletSession !== audioSessionId || userManuallyStoppedAudio) return;
             if (d.playing) {
+              audioWorkletStartedPlaying = true;
               _markAudioPlaybackLive(workletSession);
             }
           };
@@ -9987,6 +10168,8 @@
             audioWorkletNode.connect(audioGainNode);
           }
           audioWorkletReady = true;
+          audioWorkletInitAt = Date.now();
+          audioWorkletStartedPlaying = false;
           audioWorkletNode.port.postMessage({ type: 'cfg', sampleRate: audioSampleRate, channels: audioChannels });
           if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
             try { audioCtx.resume().catch(() => {}); } catch (e) {}
@@ -10421,9 +10604,13 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
 
   function stopAudioStream(notifyUi = true, suspendCtx = true) {
     _clearAudioConnectTimer();
+    _stopAudioWatchdog();
     audioSessionId++;
     audioStreamActive = false;
     audioConnecting = false;
+    audioUsingNative = false;
+    audioWorkletInitAt = 0;
+    audioWorkletStartedPlaying = false;
     nextAudioPlayTime = 0;
 
     if (window.AndroidApp && typeof window.AndroidApp.stopNativeAudioStream === 'function') {
@@ -14799,7 +14986,7 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
         const host = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
         const rawPort = String(state.serverPort || '8000');
         const httpPort = (rawPort === String(state.sslPort || '8443')) ? '8000' : rawPort;
-        const apkUrl = `http://${host}:${httpPort}/PCDeck.apk`;
+        const apkUrl = `http://${host}:${httpPort}/PCDeck.apk?single=1`;
         showToast(`Downloading and installing PCDeck v${CURRENT_APP_VERSION_NAME} update...`, 'info', '⬇️');
         if (window.AndroidApp && typeof window.AndroidApp.downloadAndInstallApk === 'function') {
           window.AndroidApp.downloadAndInstallApk(apkUrl);
@@ -16043,7 +16230,7 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
         const host = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '');
         const httpPort = (state.serverPort && String(state.serverPort) !== '8443') ? state.serverPort : '8000';
         if (host) {
-          const directApkUrl = `http://${host}:${httpPort}/PCDeck.apk`;
+          const directApkUrl = `http://${host}:${httpPort}/PCDeck.apk?single=1`;
           link.href = directApkUrl;
           if (window.location.protocol === 'https:') {
             e.preventDefault();
@@ -16325,7 +16512,7 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
         try {
           const pcPing = await fetch(`${pingProto}//${host}:${pingPort}/api/ping`, { mode: 'cors', cache: 'no-store' });
           if (pcPing.ok) {
-            const pcApkUrl = `http://${host}:${httpPort}/PCDeck.apk`;
+            const pcApkUrl = `http://${host}:${httpPort}/PCDeck.apk?single=1`;
             showToast('Downloading latest update from PC...', 'success');
             if (updateStatusText) updateStatusText.innerText = 'Downloading update from PC...';
             if (window.AndroidApp && typeof window.AndroidApp.downloadAndInstallApk === 'function') {
@@ -16364,7 +16551,7 @@ class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
         const host = state.serverHost || (localStorage.getItem('pcdeck_ip') || '').split(':')[0] || '127.0.0.1';
         const rawPort = String(state.serverPort || '8000');
         const httpPort = (rawPort === String(state.sslPort || '8443')) ? '8000' : rawPort;
-        const pcApkUrl = `http://${host}:${httpPort}/PCDeck.apk`;
+        const pcApkUrl = `http://${host}:${httpPort}/PCDeck.apk?single=1`;
 
         if (window.AndroidApp && typeof window.AndroidApp.downloadAndInstallApk === 'function') {
           showToast('Downloading update from PC...', 'success');

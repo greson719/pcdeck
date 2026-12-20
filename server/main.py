@@ -2276,6 +2276,14 @@ def _is_constrained_wifi_link() -> bool:
     return False
 
 
+def _is_mobile_browser_ua(user_agent: str) -> bool:
+    """True for mobile browsers (Chrome/Safari) that split downloads into parallel Range streams."""
+    ua_lower = (user_agent or "").lower()
+    return ("android" in ua_lower and "; wv)" not in ua_lower) or (
+        any(tok in ua_lower for tok in ("iphone", "ipad")) and "safari" in ua_lower
+    )
+
+
 async def _stream_file_slice(
     target_path: str,
     start: int,
@@ -2298,12 +2306,14 @@ async def _stream_file_slice(
             while remaining > 0:
                 chunk_idx += 1
                 constrained = (not pacer.is_local) and (
-                    pacer.active >= 2 or pacer.extra_delay > 0.006 or _is_constrained_wifi_link()
+                    pacer.active >= 2 or pacer.extra_delay > 0.008 or _is_constrained_wifi_link()
                 )
                 if not pacer.is_local and chunk_idx == 1:
                     effective_chunk = min(chunk_size, 16384 if is_media_stream else 8192)
-                elif constrained:
+                elif not pacer.is_local and (pacer.active >= 2 or pacer.extra_delay > 0.008):
                     effective_chunk = min(chunk_size, 32768 if is_media_stream else 16384)
+                elif constrained:
+                    effective_chunk = min(chunk_size, 32768)
                 else:
                     effective_chunk = chunk_size
                 to_read = effective_chunk if remaining > effective_chunk else remaining
@@ -2314,9 +2324,9 @@ async def _stream_file_slice(
 
                 if not pacer.is_local:
                     now = time.monotonic()
-                    if now > pacer.backoff_until and pacer.extra_delay > 0.0 and (now - pacer.last_decay) >= 1.0:
+                    if now > pacer.backoff_until and pacer.extra_delay > 0.0 and (now - pacer.last_decay) >= 0.8:
                         pacer.last_decay = now
-                        pacer.extra_delay = max(0.0, pacer.extra_delay - 0.002)
+                        pacer.extra_delay = max(0.0, pacer.extra_delay - 0.005)
 
                     if chunk_idx == 1:
                         # Send first small segment immediately to wake 802.11 PSM without delay
@@ -2327,14 +2337,14 @@ async def _stream_file_slice(
                             target_gap = (0.006 if constrained else 0.002) + pacer.extra_delay
                         else:
                             target_gap = (0.002 if constrained else 0.0005) + pacer.extra_delay
-                    elif chunk_idx <= 12:
-                        # Gentle ~350ms slow-start warmup so initial ACKs return before SO_SNDBUF fills
-                        target_gap = (0.032 if constrained else 0.008) + pacer.extra_delay
+                    elif chunk_idx <= 8:
+                        # Gentle warmup so initial ACKs return before USB Wi-Fi SO_SNDBUF fills
+                        target_gap = (0.014 if constrained else 0.006) + pacer.extra_delay
                     else:
                         if pacer.active >= 2:
-                            base_gap = 0.016
+                            base_gap = 0.014
                         elif constrained:
-                            base_gap = 0.012
+                            base_gap = 0.008
                         else:
                             base_gap = 0.002
                         target_gap = base_gap + pacer.extra_delay
@@ -2351,11 +2361,12 @@ async def _stream_file_slice(
                 yield buf
                 send_elapsed = time.monotonic() - t_send_start
                 await free_limiter.pace(len(buf))
-                if not pacer.is_local and send_elapsed > 0.030:
+                # Only treat genuine TX stalls (>80ms) as congestion so normal 2.4 GHz jitter doesn't trap downloads at 200 KB/s
+                if not pacer.is_local and send_elapsed > 0.080:
                     now_post = time.monotonic()
-                    pacer.backoff_until = now_post + (1.5 if is_media_stream else 2.5)
+                    pacer.backoff_until = now_post + (1.2 if is_media_stream else 1.8)
                     pacer.last_decay = now_post
-                    max_extra = 0.015 if is_media_stream else 0.045
+                    max_extra = 0.015 if is_media_stream else 0.025
                     pacer.extra_delay = min(max_extra, pacer.extra_delay + 0.004)
 
                 if remaining > 0 and pacer.is_local:
@@ -2387,10 +2398,7 @@ async def download_any_file(
         client_ip = request.client.host if request.client else ""
         single_stream = (request.query_params.get("single") or "") == "1"
         range_header = request.headers.get("range") or request.headers.get("Range")
-        ua_lower = (request.headers.get("user-agent") or "").lower()
-        is_mobile_browser_ua = ("android" in ua_lower and "; wv)" not in ua_lower) or (
-            any(tok in ua_lower for tok in ("iphone", "ipad")) and "safari" in ua_lower
-        )
+        is_mobile_browser_ua = _is_mobile_browser_ua(request.headers.get("user-agent") or "")
         disable_parallel_split = (
             (single_stream or is_mobile_browser_ua) and not range_header and request.method != "HEAD"
         )
@@ -2824,6 +2832,7 @@ def serve_resumable(
     media_type: str,
     range_header: Optional[str] = None,
     client_ip: str = "",
+    disable_parallel_split: bool = False,
 ):
     """Stream a file with slow-start paced byte-range resume support over LAN Wi-Fi."""
     if not path or not os.path.exists(path) or not os.path.isfile(path):
@@ -2833,7 +2842,7 @@ def serve_resumable(
     ascii_fallback = download_name.encode("ascii", "ignore").decode("ascii").replace('"', "'") or "download.bin"
     quoted_utf8 = urllib.parse.quote(download_name, safe="")
     headers = {
-        "Accept-Ranges": "bytes",
+        "Accept-Ranges": "none" if (disable_parallel_split and not range_header) else "bytes",
         "Content-Disposition": f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quoted_utf8}',
         "Cache-Control": "no-store, must-revalidate",
         "X-Content-Type-Options": "nosniff",
@@ -2920,10 +2929,17 @@ async def download_apk(request: Request, range_header: Optional[str] = Header(No
         candidates.insert(0, os.path.join(meipass, "static", "PCDeck.apk"))
         candidates.insert(0, os.path.join(meipass, "PCDeck.apk"))
     client_ip = request.client.host if request.client else ""
+    single_stream = (request.query_params.get("single") or "") == "1"
+    disable_split = single_stream or _is_mobile_browser_ua(request.headers.get("user-agent") or "")
     for c in candidates:
         if os.path.exists(c) and os.path.isfile(c) and os.path.getsize(c) > 1000:
             return serve_resumable(
-                c, "PCDeck.apk", "application/vnd.android.package-archive", range_header, client_ip=client_ip
+                c,
+                "PCDeck.apk",
+                "application/vnd.android.package-archive",
+                range_header,
+                client_ip=client_ip,
+                disable_parallel_split=disable_split,
             )
     return JSONResponse(status_code=404, content={"error": "PCDeck.apk not found"})
 
@@ -4892,11 +4908,13 @@ async def stream_audio_http():
 
 @app.get("/api/audio/status")
 async def get_audio_status():
+    muted = await asyncio.to_thread(audio_streamer.is_default_output_muted)
     return {
         "running": audio_streamer.is_running,
         "sample_rate": audio_streamer.sample_rate,
         "channels": audio_streamer.channels,
         "active_listeners": audio_streamer.active_listeners,
+        "muted": muted,
         "device": audio_streamer.loopback_device.get("name", "Default Speaker Loopback") if audio_streamer.loopback_device else "Default Speaker",
     }
 

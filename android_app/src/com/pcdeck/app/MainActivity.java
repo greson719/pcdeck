@@ -850,6 +850,9 @@ public class MainActivity extends Activity {
                         if (currentUrl != null && currentUrl.startsWith("https://") && currentUrl.contains(":8443/")) {
                             currentUrl = "http://" + currentUrl.substring(8).replaceFirst(":8443/", ":8000/");
                         }
+                        if (currentUrl != null && !currentUrl.contains("single=1")) {
+                            currentUrl += (currentUrl.contains("?") ? "&" : "?") + "single=1";
+                        }
                         int redirects = 0;
                         int responseCode = -1;
                         while (redirects < 5) {
@@ -1155,8 +1158,8 @@ public class MainActivity extends Activity {
                                     conn.setRequestProperty("Connection", "close");
                                     conn.setRequestProperty("Accept-Encoding", "identity");
                                     conn.setRequestProperty("User-Agent", "PCDeck/2.7");
-                                    conn.setConnectTimeout(8000);
-                                    conn.setReadTimeout(12000);
+                                    conn.setConnectTimeout(10000);
+                                    conn.setReadTimeout(25000);
 
                                     if (total > 0) {
                                         conn.setRequestProperty("Range", "bytes=" + total + "-");
@@ -1220,8 +1223,8 @@ public class MainActivity extends Activity {
                                         }
                                     }
 
-                                    input = new java.io.BufferedInputStream(conn.getInputStream(), 131072);
-                                    byte[] data = new byte[131072]; // 128KB smooth buffer
+                                    input = new java.io.BufferedInputStream(conn.getInputStream(), 65536);
+                                    byte[] data = new byte[65536]; // 64KB responsive buffer for USB 2.4GHz Wi-Fi
                                     int count;
 
                                     while ((count = input.read(data)) != -1) {
@@ -2675,6 +2678,22 @@ public class MainActivity extends Activity {
         private volatile java.net.Socket mNativeAudioSocket = null;
         private final Object mNativeAudioLock = new Object();
 
+        private void notifyNativeAudioState(final String stateName, final String detail) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (webView != null) {
+                        String safeState = JSONObject.quote(stateName != null ? stateName : "");
+                        String safeDetail = JSONObject.quote(detail != null ? detail : "");
+                        webView.evaluateJavascript(
+                            "if(window.onNativeAudioState)window.onNativeAudioState(" + safeState + "," + safeDetail + ");",
+                            null
+                        );
+                    }
+                }
+            });
+        }
+
         @JavascriptInterface
         public boolean startNativeAudioStream(final String host, final int port) {
             if (mNativeAudioActive) return true;
@@ -2719,6 +2738,8 @@ public class MainActivity extends Activity {
                         sock.connect(new java.net.InetSocketAddress(cleanHost, targetPort), 3000);
                         sock.setTcpNoDelay(true);
                         sock.setReceiveBufferSize(16384);
+                        // Prevent silent Wi-Fi drops from hanging in.read() forever with mNativeAudioActive=true
+                        sock.setSoTimeout(2500);
 
                         final int sampleRate = 48000;
                         final int channelConfig = AudioFormat.CHANNEL_OUT_STEREO;
@@ -2729,7 +2750,7 @@ public class MainActivity extends Activity {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             localTrack = new AudioTrack.Builder()
                                 .setAudioAttributes(new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_GAME)
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
                                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                                     .build())
                                 .setAudioFormat(new AudioFormat.Builder()
@@ -2749,6 +2770,9 @@ public class MainActivity extends Activity {
                                 bufSize,
                                 AudioTrack.MODE_STREAM
                             );
+                        }
+                        if (localTrack == null || localTrack.getState() != AudioTrack.STATE_INITIALIZED) {
+                            throw new IllegalStateException("AudioTrack failed to initialize");
                         }
                         synchronized (mNativeAudioLock) {
                             if (!mNativeAudioActive || mNativeAudioGen.get() != myGen) {
@@ -2787,15 +2811,20 @@ public class MainActivity extends Activity {
                             }
                         }
 
-                        if (mNativeAudioActive && localTrack.getState() == AudioTrack.STATE_INITIALIZED) {
+                        if (mNativeAudioActive && mNativeAudioGen.get() == myGen && localTrack.getState() == AudioTrack.STATE_INITIALIZED) {
                             localTrack.play();
+                            notifyNativeAudioState("live", cleanHost + ":" + targetPort);
                         }
                         android.util.Log.d("PCDeck-Audio", "Native AudioTrack active on " + cleanHost + ":" + targetPort);
 
                         int audioVuSkip = 0;
+                        boolean cleanEof = false;
                         while (mNativeAudioActive && mNativeAudioGen.get() == myGen && !Thread.currentThread().isInterrupted()) {
                             int read = in.read(chunk, 0, chunk.length);
-                            if (read < 0) break;
+                            if (read < 0) {
+                                cleanEof = true;
+                                break;
+                            }
                             if (read > 0 && mNativeAudioActive) {
                                 // Enforce 4-byte frame alignment (16-bit stereo PCM) so fragmented TCP reads never swap L/R or corrupt samples
                                 if (pendingLen > 0) {
@@ -2833,8 +2862,14 @@ public class MainActivity extends Activity {
                                 }
                             }
                         }
+                        if (cleanEof && mNativeAudioActive && mNativeAudioGen.get() == myGen) {
+                            notifyNativeAudioState("ended", "eof");
+                        }
                     } catch (Exception e) {
                         android.util.Log.w("PCDeck-Audio", "Native audio stream ended: " + e.getMessage());
+                        if (mNativeAudioActive && mNativeAudioGen.get() == myGen) {
+                            notifyNativeAudioState("error", e.getMessage() != null ? e.getMessage() : "connect_failed");
+                        }
                     } finally {
                         runOnUiThread(new Runnable() {
                             @Override

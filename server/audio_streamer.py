@@ -44,6 +44,9 @@ class AudioStreamer:
         self._lifecycle_lock = threading.Lock()
         self._capture_gen = 0
         self._ready_event = threading.Event()
+        self._last_device_name = ""
+        self._restart_times = []
+        self._muted_cache = (0.0, None)
 
         # Native Direct TCP audio stream clients (port 8003)
         self._tcp_clients = set()
@@ -178,6 +181,7 @@ class AudioStreamer:
                 return
 
             self.loopback_device = dev
+            self._last_device_name = dev.get("name", "")
             self.sample_rate = int(dev.get("defaultSampleRate", 48000))
             self.channels = min(2, max(1, int(dev.get("maxInputChannels", 2))))
 
@@ -205,6 +209,8 @@ class AudioStreamer:
                     break
                 self._broadcast_chunk(silence_chunk)
             next_keepalive = time.monotonic()
+            next_health_check = next_keepalive + 2.5
+            needs_restart = False
 
             while self.is_running and (gen is None or gen == self._capture_gen):
                 now = time.time()
@@ -224,12 +230,36 @@ class AudioStreamer:
                         self._last_audio_time = now - 0.045
                 else:
                     next_keepalive = mono + 0.045
+
+                # Self-healing loopback monitor: detect dead PortAudio stream or switched Windows default output device
+                if mono >= next_health_check:
+                    next_health_check = mono + 2.5
+                    if self.active_listeners > 0 or bool(self._tcp_clients):
+                        try:
+                            if not local_stream.is_active():
+                                print("[AudioStreamer] Loopback stream went inactive — scheduling self-restart", flush=True)
+                                needs_restart = True
+                                break
+                        except Exception:
+                            needs_restart = True
+                            break
+                        if hasattr(local_pa, "get_default_wasapi_loopback"):
+                            try:
+                                cur_def = local_pa.get_default_wasapi_loopback()
+                                cur_name = cur_def.get("name", "") if cur_def else ""
+                                if cur_name and self._last_device_name and cur_name != self._last_device_name:
+                                    print(f"[AudioStreamer] Default output changed ({self._last_device_name} -> {cur_name}) — restarting loopback", flush=True)
+                                    needs_restart = True
+                                    break
+                            except Exception:
+                                pass
                 time.sleep(0.008)
 
         except Exception:
             pass
         finally:
             self._ready_event.set()
+            should_respawn = False
             with self._lifecycle_lock:
                 is_owner = (gen is None or gen == self._capture_gen)
                 if is_owner:
@@ -238,6 +268,12 @@ class AudioStreamer:
                         self.stream = None
                     if self.pyaudio_instance is local_pa:
                         self.pyaudio_instance = None
+                    if needs_restart and (self.active_listeners > 0 or bool(self._tcp_clients)):
+                        now_m = time.monotonic()
+                        self._restart_times = [t for t in self._restart_times if (now_m - t) < 60.0]
+                        if len(self._restart_times) < 6:
+                            self._restart_times.append(now_m)
+                            should_respawn = True
             if local_stream:
                 try:
                     local_stream.stop_stream()
@@ -249,6 +285,12 @@ class AudioStreamer:
                     local_pa.terminate()
                 except Exception:
                     pass
+            if should_respawn:
+                def _respawn():
+                    time.sleep(0.35)
+                    if self.active_listeners > 0 or bool(self._tcp_clients):
+                        self.start()
+                threading.Thread(target=_respawn, daemon=True, name="AudioLoopbackRespawn").start()
 
     def _broadcast_chunk(self, chunk: bytes):
         """Dispatches audio chunk to all active subscribers across threads safely without backlog bloat."""
@@ -469,6 +511,72 @@ class AudioStreamer:
         with self._subscribers_lock:
             self._subscribers = {item for item in self._subscribers if item[1] != q}
             self.active_listeners = len(self._subscribers)
+
+    def is_default_output_muted(self) -> Optional[bool]:
+        """Returns cached mute state of Windows default output endpoint (None if unavailable)."""
+        if sys.platform != "win32":
+            return None
+        now = time.monotonic()
+        ts, cached = self._muted_cache
+        if (now - ts) < 1.5:
+            return cached
+        muted = None
+        try:
+            import ctypes
+            from ctypes import wintypes, POINTER, byref, c_float, c_int, c_uint, c_void_p
+            import comtypes
+            from comtypes import GUID, IUnknown, COMMETHOD, HRESULT
+
+            class _IMMDevice(IUnknown):
+                _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+                _methods_ = [
+                    COMMETHOD([], HRESULT, "Activate", (["in"], POINTER(GUID), "iid"), (["in"], wintypes.DWORD, "dwClsCtx"), (["in"], c_void_p, "pActivationParams"), (["out"], POINTER(POINTER(IUnknown)), "ppInterface")),
+                    COMMETHOD([], HRESULT, "OpenPropertyStore", (["in"], wintypes.DWORD, "stgmAccess"), (["out"], POINTER(c_void_p), "ppProperties")),
+                    COMMETHOD([], HRESULT, "GetId", (["out"], POINTER(wintypes.LPWSTR), "ppstrId")),
+                    COMMETHOD([], HRESULT, "GetState", (["out"], POINTER(wintypes.DWORD), "pdwState")),
+                ]
+
+            class _IMMDeviceEnumerator(IUnknown):
+                _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+                _methods_ = [
+                    COMMETHOD([], HRESULT, "EnumAudioEndpoints", (["in"], c_int, "dataFlow"), (["in"], wintypes.DWORD, "dwStateMask"), (["out"], POINTER(c_void_p), "ppDevices")),
+                    COMMETHOD([], HRESULT, "GetDefaultAudioEndpoint", (["in"], c_int, "dataFlow"), (["in"], c_int, "role"), (["out"], POINTER(POINTER(_IMMDevice)), "ppEndpoint")),
+                ]
+
+            class _IAudioEndpointVolume(IUnknown):
+                _iid_ = GUID("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+                _methods_ = [
+                    COMMETHOD([], HRESULT, "RegisterControlChangeNotify", (["in"], c_void_p, "p")),
+                    COMMETHOD([], HRESULT, "UnregisterControlChangeNotify", (["in"], c_void_p, "p")),
+                    COMMETHOD([], HRESULT, "GetChannelCount", (["out"], POINTER(c_uint), "pnChannelCount")),
+                    COMMETHOD([], HRESULT, "SetMasterVolumeLevel", (["in"], c_float, "fLevelDB"), (["in"], POINTER(GUID), "g")),
+                    COMMETHOD([], HRESULT, "SetMasterVolumeLevelScalar", (["in"], c_float, "fLevel"), (["in"], POINTER(GUID), "g")),
+                    COMMETHOD([], HRESULT, "GetMasterVolumeLevel", (["out"], POINTER(c_float), "pfLevelDB")),
+                    COMMETHOD([], HRESULT, "GetMasterVolumeLevelScalar", (["out"], POINTER(c_float), "pfLevel")),
+                    COMMETHOD([], HRESULT, "SetChannelVolumeLevel", (["in"], c_uint, "n"), (["in"], c_float, "f"), (["in"], POINTER(GUID), "g")),
+                    COMMETHOD([], HRESULT, "SetChannelVolumeLevelScalar", (["in"], c_uint, "n"), (["in"], c_float, "f"), (["in"], POINTER(GUID), "g")),
+                    COMMETHOD([], HRESULT, "GetChannelVolumeLevel", (["in"], c_uint, "n"), (["out"], POINTER(c_float), "pf")),
+                    COMMETHOD([], HRESULT, "GetChannelVolumeLevelScalar", (["in"], c_uint, "n"), (["out"], POINTER(c_float), "pf")),
+                    COMMETHOD([], HRESULT, "SetMute", (["in"], wintypes.BOOL, "bMute"), (["in"], POINTER(GUID), "g")),
+                    COMMETHOD([], HRESULT, "GetMute", (["out"], POINTER(wintypes.BOOL), "pbMute")),
+                ]
+
+            comtypes.CoInitialize()
+            try:
+                en = comtypes.CoCreateInstance(GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"), _IMMDeviceEnumerator)
+                dev = en.GetDefaultAudioEndpoint(0, 0)
+                iid_vol = GUID("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+                vol = dev.Activate(byref(iid_vol), 23, None).QueryInterface(_IAudioEndpointVolume)
+                muted = bool(vol.GetMute())
+            finally:
+                try:
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
+        except Exception:
+            muted = None
+        self._muted_cache = (now, muted)
+        return muted
 
     def create_wav_header(self, sample_rate: int = 48000, channels: int = 2, bits_per_sample: int = 16) -> bytes:
         """Generates standard 44-byte WAV header for streaming."""

@@ -618,9 +618,9 @@ h1 {
   }
 
   const webHref = (baseRemoteOrigin ? (baseRemoteOrigin + '/?tab=screen') : '/?tab=screen') + tokenQuery;
-  let apkHref = (baseRemoteOrigin ? baseRemoteOrigin : '') + '/PCDeck.apk';
+  let apkHref = (baseRemoteOrigin ? baseRemoteOrigin : '') + '/PCDeck.apk?single=1';
   if (!isVercel && apkHref.startsWith('https://') && window.location.hostname) {
-    apkHref = 'http://' + window.location.hostname + ':8000/PCDeck.apk';
+    apkHref = 'http://' + window.location.hostname + ':8000/PCDeck.apk?single=1';
   }
 
   const btnLaunchWeb = document.getElementById('btn-launch-web');
@@ -691,7 +691,7 @@ h1 {
 
     // Silently warm versioned Web Remote assets while the user is on /connect so tapping Launch connects instantly
     setTimeout(() => {
-      const assets = ['/style.css?v=2.8.1.16', '/pricing_local.js?v=2.8.1.15', '/app.js?v=2.8.2'];
+      const assets = ['/style.css?v=2.8.1.16', '/pricing_local.js?v=2.8.1.15', '/app.js?v=2.8.2.2'];
       assets.forEach((href) => {
         try {
           const link = document.createElement('link');
