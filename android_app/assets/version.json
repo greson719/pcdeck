@@ -1,12 +1,12 @@
 {
-  "versionCode": 281,
-  "versionName": "2.8.1",
-  "exeSize": "36.8 MB",
-  "apkSize": "920 KB",
+  "versionCode": 282,
+  "versionName": "2.8.2",
+  "exeSize": "40.7 MB",
+  "apkSize": "923 KB",
   "apkUrl": "https://getpcdeck.com/PCDeck.apk",
   "websiteUrl": "https://getpcdeck.com",
   "playStoreUrl": "",
-  "releaseNotes": "• Adaptive System Theme & Unified Design: Clean System Light/Dark UI paired with crisp Frutiger Aero & Pro previews\n• Rock-Solid Screen Mirroring: Eliminated stale desktop capture frames and TCP bufferbloat for smoother live output\n• Faster Wi-Fi Media & APK Transfers: Upgraded 256 KB streaming chunks, HTTP media fallback, and resumable APK verification\n• Refined Pro Upgrade Flow: Clear Free vs Pro capability table with 3-min Free Preview\n• Reliability Fixes: Resolved mobile browser HTTPS edge cases and startup stability hangs",
+  "releaseNotes": "• Smoother PC Audio Streaming: Instant first-tap playback on mobile HTTPS browsers, adaptive buffering, and automatic WebSocket retry\n• Cleaner Mic & Webcam Streams: Dedicated off-thread mic processing, automatic 44.1/48 kHz resampling, and smoother latest-frame camera capture\n• Faster Screen Mirroring & QR Connect: Reduced startup frame overhead, quicker handshake recovery, and automatic stale-socket cleanup\n• Improved HTTPS Mode: Built-in timeout detection with one-tap Retry or HTTP fallback\n• Stability & Reliability Fixes: Backgrounded Wi-Fi mode changes and improved audio engine restart safety",
   "minVersionCode": 1,
-  "publishedAt": "2026-12-14"
+  "publishedAt": "2026-12-20"
 }

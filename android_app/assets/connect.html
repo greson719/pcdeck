@@ -630,12 +630,21 @@ h1 {
   if (btnDownloadApk) btnDownloadApk.href = apkHref;
 
   if (btnLaunchWeb) {
+    let launchResetTimer = null;
+    const resetLaunchBtn = () => {
+      if (launchResetTimer) {
+        clearTimeout(launchResetTimer);
+        launchResetTimer = null;
+      }
+      btnLaunchWeb.textContent = 'Launch Web Remote';
+    };
     btnLaunchWeb.addEventListener('click', function() {
       this.textContent = 'Opening PC Screen...';
+      if (launchResetTimer) clearTimeout(launchResetTimer);
+      launchResetTimer = setTimeout(resetLaunchBtn, 4500);
     });
-    window.addEventListener('pageshow', function() {
-      btnLaunchWeb.textContent = 'Launch Web Remote';
-    });
+    window.addEventListener('pageshow', resetLaunchBtn);
+    window.addEventListener('pagehide', resetLaunchBtn);
   }
 
   if (isVercel && !ipParam && btnLaunchWeb) {
@@ -649,9 +658,11 @@ h1 {
     });
   }
 
-  // Fetch ping to discover local LAN IP and active pairing token
+  // Fetch ping (with short timeout) to discover local LAN IP and active pairing token
   if (!isVercel) {
-    fetch('/api/ping')
+    const pingCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const pingTimer = pingCtrl ? setTimeout(() => { try { pingCtrl.abort(); } catch (e) {} }, 2500) : null;
+    fetch('/api/ping', pingCtrl ? { cache: 'no-store', signal: pingCtrl.signal } : { cache: 'no-store' })
       .then(res => res.json())
       .then(data => {
         if (data) {
@@ -673,7 +684,23 @@ h1 {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (pingTimer) clearTimeout(pingTimer);
+      });
+
+    // Silently warm versioned Web Remote assets while the user is on /connect so tapping Launch connects instantly
+    setTimeout(() => {
+      const assets = ['/style.css?v=2.8.1.16', '/pricing_local.js?v=2.8.1.15', '/app.js?v=2.8.2'];
+      assets.forEach((href) => {
+        try {
+          const link = document.createElement('link');
+          link.rel = 'prefetch';
+          link.href = href;
+          document.head.appendChild(link);
+        } catch (e) {}
+      });
+    }, 80);
   }
 })();
 </script>

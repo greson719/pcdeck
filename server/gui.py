@@ -588,8 +588,8 @@ C_SUCCESS = THEME_DARK["C_SUCCESS"]
 C_WARNING = THEME_DARK["C_WARNING"]
 C_DANGER = THEME_DARK["C_DANGER"]         # Stop / error crimson
 
-CURRENT_DESKTOP_VERSION_CODE = 281
-CURRENT_DESKTOP_VERSION_NAME = "2.8.1"
+CURRENT_DESKTOP_VERSION_CODE = 282
+CURRENT_DESKTOP_VERSION_NAME = "2.8.2"
 
 # Typography: one family, hierarchy carried by size and weight rather than
 # setting everything to 8px bold.

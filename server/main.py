@@ -614,8 +614,8 @@ def get_local_ip() -> str:
 LOCAL_IP = get_local_ip()
 SERVER_PORT = 8000
 SERVER_SSL_PORT = 8443
-SERVER_VERSION_CODE = 281
-SERVER_VERSION = "2.8.1"
+SERVER_VERSION_CODE = 282
+SERVER_VERSION = "2.8.2"
 SERVER_URL = f"http://{LOCAL_IP}:{SERVER_PORT}"
 SERVER_SSL_URL = f"https://{LOCAL_IP}:{SERVER_SSL_PORT}"
 
@@ -3177,9 +3177,7 @@ async def get_root(request: Request):
             "Pragma": "no-cache",
         },
     )
-    tok = token or get_pairing_token()
-    if tok:
-        response.set_cookie(key="pcdeck_token", value=tok, max_age=86400 * 30, path="/", samesite="lax")
+    # TrackClientAndSetTokenMiddleware sets the full pcdeck_token cookie once when origin is allowed.
     return response
 
 
@@ -3277,9 +3275,7 @@ async def get_connect_gateway(request: Request):
             "Pragma": "no-cache",
         },
     )
-    tok = token or get_pairing_token()
-    if tok:
-        response.set_cookie(key="pcdeck_token", value=tok, max_age=86400 * 30, path="/", samesite="lax")
+    # TrackClientAndSetTokenMiddleware sets the full pcdeck_token cookie once when origin is allowed.
     return response
 
 
@@ -4303,19 +4299,31 @@ async def websocket_mic_endpoint(websocket: WebSocket):
         return
 
     await websocket.accept()
+    if wifi_latency_manager:
+        wifi_latency_manager.optimize_socket_for_low_latency(websocket)
     print("[MicWS] Phone connected to WebSocket /ws/mic!", flush=True)
-    mic_sink.start()
+    await asyncio.to_thread(mic_sink.start)
     try:
         await websocket.send_text(f"mic_ready,{mic_sink.sample_rate},{mic_sink.channels},{mic_sink.active_device_name}")
         while True:
-            data = await websocket.receive_bytes()
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+            data = message.get("bytes")
             if data:
                 mic_sink.push_pcm_bytes(data, transport="ws")
+                continue
+            text_cmd = message.get("text")
+            if text_cmd and text_cmd.startswith("cfg,"):
+                parts = text_cmd.split(",")
+                if len(parts) >= 2:
+                    mic_sink.set_input_sample_rate(parts[1])
     except (WebSocketDisconnect, asyncio.CancelledError, Exception) as e:
         print(f"[MicWS] Disconnected: {e}", flush=True)
     finally:
+        mic_sink.set_input_sample_rate(mic_sink.sample_rate)
         if not getattr(mic_sink, "_tcp_client_active", False):
-            mic_sink.stop()
+            await asyncio.to_thread(mic_sink.stop)
         try:
             await websocket.close()
         except Exception:
@@ -4361,14 +4369,21 @@ async def websocket_cam_endpoint(websocket: WebSocket):
         return
 
     await websocket.accept()
-    camera_streamer.start_camera(width=1280, height=720, fps=30)
+    ws_cam_id = f"cam_{id(websocket)}"
+    if wifi_latency_manager:
+        wifi_latency_manager.optimize_socket_for_low_latency(websocket)
+        await asyncio.to_thread(wifi_latency_manager.acquire_streaming_mode, ws_cam_id)
+    await asyncio.to_thread(camera_streamer.start_camera, 1280, 720, 30)
     try:
         await websocket.send_text(f"cam_ready,{camera_streamer.target_width},{camera_streamer.target_height},{camera_streamer.target_fps}")
         while True:
             # Handle either binary frame or text config command
             message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
             if "bytes" in message and message["bytes"]:
-                camera_streamer.push_frame_bytes(message["bytes"])
+                # Non-blocking latest-frame-wins decode off the asyncio event loop
+                camera_streamer.enqueue_frame_bytes(message["bytes"])
             elif "text" in message and message["text"]:
                 text_cmd = message["text"]
                 if text_cmd.startswith("cfg,"):
@@ -4378,7 +4393,7 @@ async def websocket_cam_endpoint(websocket: WebSocket):
                             w = max(160, min(3840, int(parts[1])))
                             h = max(120, min(2160, int(parts[2])))
                             fps = max(1, min(120, int(parts[3])))
-                            camera_streamer.start_camera(width=w, height=h, fps=fps)
+                            await asyncio.to_thread(camera_streamer.start_camera, w, h, fps)
                         except (ValueError, TypeError):
                             pass
                 elif text_cmd.startswith("flip,"):
@@ -4388,7 +4403,9 @@ async def websocket_cam_endpoint(websocket: WebSocket):
     except (WebSocketDisconnect, asyncio.CancelledError, Exception):
         pass
     finally:
-        camera_streamer.stop_camera()
+        if wifi_latency_manager:
+            await asyncio.to_thread(wifi_latency_manager.release_streaming_mode, ws_cam_id)
+        await asyncio.to_thread(camera_streamer.stop_camera)
         try:
             await websocket.close()
         except Exception:
@@ -4413,7 +4430,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
     ws_client_id = f"screen_{client_key}"
     if wifi_latency_manager:
         wifi_latency_manager.optimize_socket_for_low_latency(websocket)
-        wifi_latency_manager.acquire_streaming_mode(ws_client_id)
+        await asyncio.to_thread(wifi_latency_manager.acquire_streaming_mode, ws_client_id)
 
     loop = asyncio.get_running_loop()
     frame_event = asyncio.Event()
@@ -4602,7 +4619,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     is_paused = False
                     streamer.resume_consumer(client_key)
                     if wifi_latency_manager:
-                        wifi_latency_manager.acquire_streaming_mode(ws_client_id)
+                        await asyncio.to_thread(wifi_latency_manager.acquire_streaming_mode, ws_client_id)
                     now_ts = time.time()
                     # Avoid bypassing flow control or flooding duplicate full JPEGs over slow 2.4 GHz Wi-Fi
                     if (now_ts - last_ack_time) > 0.35 or in_flight_count == 0:
@@ -4629,7 +4646,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     is_paused = True
                     streamer.pause_consumer(client_key)
                     if wifi_latency_manager:
-                        wifi_latency_manager.release_streaming_mode(ws_client_id)
+                        await asyncio.to_thread(wifi_latency_manager.release_streaming_mode, ws_client_id)
                     print("[ScreenStreamer] Client switched tab -> Screen stream PAUSED (0% Wi-Fi load)", flush=True)
                 elif data == "resume":
                     was_paused = is_paused
@@ -4639,7 +4656,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     last_ack_time = now_ts
                     streamer.resume_consumer(client_key)
                     if wifi_latency_manager:
-                        wifi_latency_manager.acquire_streaming_mode(ws_client_id)
+                        await asyncio.to_thread(wifi_latency_manager.acquire_streaming_mode, ws_client_id)
                     client_ready_event.set()
                     congested = bool(wifi_latency_manager and wifi_latency_manager.is_transport_congested(websocket, max_buffered_bytes=131072))
                     if was_paused or (not congested and (now_ts - last_direct_send_time) > 0.9):
@@ -4731,7 +4748,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
         streamer.unregister_async_listener(frame_event)
         streamer.release(client_key)
         if wifi_latency_manager:
-            wifi_latency_manager.release_streaming_mode(ws_client_id)
+            await asyncio.to_thread(wifi_latency_manager.release_streaming_mode, ws_client_id)
         if len(screen_connections) == 0:
             try:
                 if sys.platform == "win32":
@@ -4831,7 +4848,8 @@ async def websocket_audio_endpoint(websocket: WebSocket):
 @app.get("/api/audio/stream.wav")
 async def stream_audio_http():
     """Continuous low-latency WAV stream for HTML5 <audio> elements and fallback players."""
-    audio_queue = audio_streamer.register_subscriber()
+    loop = asyncio.get_running_loop()
+    audio_queue = await asyncio.to_thread(audio_streamer.register_subscriber, loop)
     header = audio_streamer.create_wav_header(
         sample_rate=audio_streamer.sample_rate,
         channels=audio_streamer.channels,

@@ -369,8 +369,25 @@ class AudioStreamer:
                             client.settimeout(1.5)
                         except Exception:
                             pass
+                        # Supersede stale TCP audio socket from the same phone IP so a dead socket never stalls the new stream
+                        stale_clients = []
+                        peer_ip = addr[0] if addr else ""
                         with self._tcp_lock:
+                            if peer_ip:
+                                for existing in list(self._tcp_clients):
+                                    try:
+                                        if existing.getpeername()[0] == peer_ip:
+                                            self._tcp_clients.discard(existing)
+                                            stale_clients.append(existing)
+                                    except Exception:
+                                        self._tcp_clients.discard(existing)
+                                        stale_clients.append(existing)
                             self._tcp_clients.add(client)
+                        for stale in stale_clients:
+                            try:
+                                stale.close()
+                            except Exception:
+                                pass
                         self._ensure_tcp_sender()
                         self.start()
                         print(f"[AudioStreamer] Native audio client connected from {addr[0]}:{addr[1]}", flush=True)
@@ -640,8 +657,35 @@ class MicrophoneSink:
         self._prebuffer_threshold = 4  # 4 blocks of 512 frames = ~42.6ms buffer cushion
         self._accum_mono = bytearray()
         self._accum_lock = threading.Lock()
+        self._input_sample_rate = sample_rate
         self._tcp_client_active = False
         self._last_tcp_time = 0.0
+
+    def set_input_sample_rate(self, rate: int):
+        """Updates expected incoming PCM sample rate for transparent resampling when client != 48kHz."""
+        try:
+            r = int(rate)
+            if 8000 <= r <= 96000:
+                self._input_sample_rate = r
+        except (TypeError, ValueError):
+            pass
+
+    def _resample_mono_int16(self, pcm_bytes: bytes) -> bytes:
+        """Fast linear resampler when phone AudioContext rate (e.g. 44100Hz) differs from sink rate (48000Hz)."""
+        src_rate = self._input_sample_rate
+        dst_rate = self.sample_rate
+        if src_rate == dst_rate or not pcm_bytes:
+            return pcm_bytes
+        usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+        if usable < 4:
+            return pcm_bytes[:usable]
+        src = np.frombuffer(pcm_bytes[:usable], dtype=np.int16)
+        n_in = len(src)
+        n_out = max(1, int(round(n_in * (dst_rate / float(src_rate)))))
+        x_in = np.linspace(0.0, 1.0, num=n_in, endpoint=False)
+        x_out = np.linspace(0.0, 1.0, num=n_out, endpoint=False)
+        dst = np.interp(x_out, x_in, src.astype(np.float32))
+        return np.clip(dst, -32768.0, 32767.0).astype(np.int16).tobytes()
 
     def _find_virtual_audio_device(self) -> Optional[int]:
         """Finds virtual audio cable device index on Windows if present, prioritizing low-latency WASAPI."""
@@ -702,9 +746,10 @@ class MicrophoneSink:
                 is_buffering = False
 
             try:
-                chunk = self.audio_queue.get(timeout=0.035)
+                # Timeout must exceed 42.67ms browser fallback blocks so normal packets never re-arm buffering
+                chunk = self.audio_queue.get(timeout=0.12)
             except queue.Empty:
-                # Wi-Fi packet gap / underrun: re-arm buffering state smoothly without click
+                # Genuine Wi-Fi gap / underrun: re-arm buffering state smoothly without click
                 is_buffering = True
                 continue
 
@@ -800,6 +845,9 @@ class MicrophoneSink:
         if not self.is_active or not self.out_stream:
             self.start()
 
+        if transport in ("ws", "http") and self._input_sample_rate != self.sample_rate:
+            pcm_bytes = self._resample_mono_int16(pcm_bytes)
+
         try:
             with self._accum_lock:
                 self._accum_mono.extend(pcm_bytes)
@@ -816,8 +864,8 @@ class MicrophoneSink:
                     else:
                         out_bytes = raw_chunk
 
-                    # Keep queue tightly bounded (<80ms) to eliminate latency drift
-                    while self.audio_queue.qsize() > 8:
+                    # Keep queue bounded (~149ms) to absorb Wi-Fi jitter bursts without latency drift
+                    while self.audio_queue.qsize() > 14:
                         try:
                             self.audio_queue.get_nowait()
                         except queue.Empty:

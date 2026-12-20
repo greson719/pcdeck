@@ -123,8 +123,8 @@ def test_debug_log_stripped_and_preview_sync_and_unc_blocked(client, monkeypatch
         ping_data = ping.json()
         assert ping_data["pro_active"] is False
         assert ping_data["preview_remaining_sec"] > 0
-        assert ping_data["version"] == "2.8.1"
-        assert ping_data["version_code"] == 281
+        assert ping_data["version"] == "2.8.2"
+        assert ping_data["version_code"] == 282
 
         info = client.get(f"/api/info?token={tok}")
         assert info.status_code == 200

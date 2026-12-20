@@ -609,7 +609,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception e) {
-                return "2.8.1";
+                return "2.8.2";
             }
         }
 
@@ -856,7 +856,7 @@ public class MainActivity extends Activity {
                             URL url = new URL(currentUrl);
                             connection = (HttpURLConnection) url.openConnection();
                             connection.setInstanceFollowRedirects(true);
-                            connection.setRequestProperty("User-Agent", "PCDeck-Android-App/2.8.1");
+                            connection.setRequestProperty("User-Agent", "PCDeck-Android-App/2.8.2");
                             connection.setRequestProperty("Accept-Encoding", "identity");
                             connection.setConnectTimeout(15000);
                             connection.setReadTimeout(30000);
@@ -2669,6 +2669,7 @@ public class MainActivity extends Activity {
         }
 
         private volatile boolean mNativeAudioActive = false;
+        private final java.util.concurrent.atomic.AtomicInteger mNativeAudioGen = new java.util.concurrent.atomic.AtomicInteger(0);
         private Thread mNativeAudioThread = null;
         private volatile AudioTrack mNativeAudioTrack = null;
         private volatile java.net.Socket mNativeAudioSocket = null;
@@ -2681,6 +2682,7 @@ public class MainActivity extends Activity {
             if (oldThread != null && oldThread.isAlive()) {
                 stopNativeAudioStream();
             }
+            final int myGen = mNativeAudioGen.incrementAndGet();
             mNativeAudioActive = true;
 
             mNativeAudioThread = new Thread(new Runnable() {
@@ -2709,7 +2711,7 @@ public class MainActivity extends Activity {
 
                         sock = new java.net.Socket();
                         synchronized (mNativeAudioLock) {
-                            if (!mNativeAudioActive) {
+                            if (!mNativeAudioActive || mNativeAudioGen.get() != myGen) {
                                 return;
                             }
                             mNativeAudioSocket = sock;
@@ -2749,7 +2751,7 @@ public class MainActivity extends Activity {
                             );
                         }
                         synchronized (mNativeAudioLock) {
-                            if (!mNativeAudioActive) {
+                            if (!mNativeAudioActive || mNativeAudioGen.get() != myGen) {
                                 return;
                             }
                             mNativeAudioTrack = localTrack;
@@ -2764,7 +2766,7 @@ public class MainActivity extends Activity {
                         byte[] pendingFrame = new byte[4];
                         int pendingLen = 0;
                         byte[] alignedBuf = new byte[2052];
-                        while (mNativeAudioActive && prebuffered < prebufferTarget && !Thread.currentThread().isInterrupted()) {
+                        while (mNativeAudioActive && mNativeAudioGen.get() == myGen && prebuffered < prebufferTarget && !Thread.currentThread().isInterrupted()) {
                             int r = in.read(chunk, 0, Math.min(chunk.length, prebufferTarget - prebuffered));
                             if (r < 0) break;
                             if (r > 0 && mNativeAudioActive) {
@@ -2791,7 +2793,7 @@ public class MainActivity extends Activity {
                         android.util.Log.d("PCDeck-Audio", "Native AudioTrack active on " + cleanHost + ":" + targetPort);
 
                         int audioVuSkip = 0;
-                        while (mNativeAudioActive && !Thread.currentThread().isInterrupted()) {
+                        while (mNativeAudioActive && mNativeAudioGen.get() == myGen && !Thread.currentThread().isInterrupted()) {
                             int read = in.read(chunk, 0, chunk.length);
                             if (read < 0) break;
                             if (read > 0 && mNativeAudioActive) {
@@ -2863,7 +2865,9 @@ public class MainActivity extends Activity {
                         if (sock != null) {
                             try { sock.close(); } catch (Exception ignored) {}
                         }
-                        mNativeAudioActive = false;
+                        if (mNativeAudioGen.get() == myGen) {
+                            mNativeAudioActive = false;
+                        }
                     }
                 }
             }, "PCDeck-NativeAudioPlayer");
@@ -2874,6 +2878,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void stopNativeAudioStream() {
+            mNativeAudioGen.incrementAndGet();
             mNativeAudioActive = false;
             runOnUiThread(new Runnable() {
                 @Override

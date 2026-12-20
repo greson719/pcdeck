@@ -2157,10 +2157,113 @@
     }
   }
 
+  let _wsStallBarEl = null;
+  let _wsStallDismissed = false;
+  let _wsPingAbort = null;
+  let wsConnectStartedAt = 0;
+
+  function _buildHttpFallbackUrl() {
+    const rawHost = state.serverHost || (window.location.hostname && window.location.hostname !== '' ? window.location.hostname : '127.0.0.1');
+    const cleanHost = (rawHost.includes(':') && !rawHost.startsWith('[')) ? rawHost.split(':')[0] : rawHost;
+    const httpPort = (state.serverPort && String(state.serverPort) !== String(state.sslPort || '8443')) ? String(state.serverPort) : '8000';
+    let tok = '';
+    try { tok = localStorage.getItem('pcdeck_token') || ''; } catch (e) {}
+    if (!tok) {
+      tok = new URLSearchParams(window.location.search).get('token') || new URLSearchParams(window.location.search).get('t') || '';
+    }
+    const params = new URLSearchParams();
+    if (state.activeTab && state.activeTab.startsWith('tab-')) {
+      params.set('tab', state.activeTab.slice(4));
+    }
+    if (tok) params.set('token', tok.trim());
+    const qs = params.toString();
+    return `http://${cleanHost}:${httpPort}/${qs ? '?' + qs : ''}`;
+  }
+
+  function hideStallRecoveryBar() {
+    _wsStallDismissed = false;
+    if (_wsStallBarEl && _wsStallBarEl.parentNode) {
+      _wsStallBarEl.style.display = 'none';
+    }
+  }
+
+  function showStallRecoveryBar(isHttpsStall, detailText) {
+    if (_wsStallDismissed || state.connected) return;
+    if (!_wsStallBarEl) {
+      const bar = document.createElement('div');
+      bar.id = 'ws-stall-recovery-bar';
+      bar.style.cssText = 'position:fixed;left:12px;right:12px;bottom:78px;z-index:9998;display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:12px;background:var(--bg-surface-elevated,#181c24);color:var(--text-main,#f1f5f9);border:1px solid var(--neo-border-light,rgba(148,163,184,0.35));box-shadow:0 8px 28px rgba(0,0,0,0.38);font-size:0.78rem;line-height:1.35;';
+      bar.innerHTML =
+        '<div id="ws-stall-msg" style="font-weight:600;"></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+          '<button type="button" id="btn-stall-retry" class="neo-btn btn-lime" style="flex:1;min-width:96px;height:34px;font-size:0.74rem;font-weight:700;padding:0 10px;">Retry</button>' +
+          '<button type="button" id="btn-stall-http" class="neo-btn btn-yellow" style="flex:1;min-width:120px;height:34px;font-size:0.74rem;font-weight:700;padding:0 10px;">Use HTTP (:8000)</button>' +
+          '<button type="button" id="btn-stall-close" class="neo-btn btn-dark" style="height:34px;font-size:0.74rem;padding:0 10px;">Dismiss</button>' +
+        '</div>';
+      document.body.appendChild(bar);
+      _wsStallBarEl = bar;
+      const retryBtn = bar.querySelector('#btn-stall-retry');
+      const httpBtn = bar.querySelector('#btn-stall-http');
+      const closeBtn = bar.querySelector('#btn-stall-close');
+      if (retryBtn) {
+        retryBtn.onclick = () => {
+          reconnectAttempts = 0;
+          _wsStallDismissed = false;
+          if (_wsStallBarEl) _wsStallBarEl.style.display = 'none';
+          connect(true);
+        };
+      }
+      if (httpBtn) {
+        httpBtn.onclick = () => {
+          window.location.href = _buildHttpFallbackUrl();
+        };
+      }
+      if (closeBtn) {
+        closeBtn.onclick = () => {
+          _wsStallDismissed = true;
+          if (_wsStallBarEl) _wsStallBarEl.style.display = 'none';
+        };
+      }
+    }
+    const msgEl = _wsStallBarEl.querySelector('#ws-stall-msg');
+    const httpBtn = _wsStallBarEl.querySelector('#btn-stall-http');
+    if (msgEl) msgEl.textContent = detailText;
+    if (httpBtn) httpBtn.style.display = isHttpsStall ? 'inline-flex' : 'none';
+    _wsStallBarEl.style.display = 'flex';
+  }
+
+  function _warmHttpsThenRetry(pingProto, host, port, nextDelayMs) {
+    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const tId = controller ? setTimeout(() => controller.abort(), 3000) : null;
+    const opts = controller ? { cache: 'no-store', signal: controller.signal } : { cache: 'no-store' };
+    fetch(`${pingProto}//${host}:${port}/api/ping`, opts)
+      .then((res) => {
+        if (tId) clearTimeout(tId);
+        if (state.connected || document.visibilityState === 'hidden') return;
+        if (!res.ok) {
+          showStallRecoveryBar(true, `PC HTTPS (${port}) returned HTTP ${res.status}. Tap Retry or switch back to HTTP.`);
+        }
+        state.autoReconnectTimer = setTimeout(() => {
+          state.autoReconnectTimer = null;
+          if (!state.connected && document.visibilityState !== 'hidden') connect(true);
+        }, nextDelayMs);
+      })
+      .catch(() => {
+        if (tId) clearTimeout(tId);
+        if (state.connected || document.visibilityState === 'hidden') return;
+        showStallRecoveryBar(true, `HTTPS (:${port}) connection stalled or blocked by cert/firewall. Tap Retry or Use HTTP (:8000).`);
+        state.autoReconnectTimer = setTimeout(() => {
+          state.autoReconnectTimer = null;
+          if (!state.connected && document.visibilityState !== 'hidden') connect(true);
+        }, Math.max(nextDelayMs, 1500));
+      });
+  }
+
   function connect(force) {
     clearAutoReconnect();
     clearWsConnectTimeout();
     const isHttp = window.location.protocol.startsWith('http') && window.location.hostname;
+    const isHttpsPage = window.location.protocol === 'https:';
     const host = state.serverHost || (isHttp ? window.location.hostname : '127.0.0.1');
     const port = getActiveServerPort();
     state.serverHost = host;
@@ -2184,7 +2287,14 @@
     }
     if (host) {
       const pingProto = window.location.protocol.startsWith('http') ? window.location.protocol : 'http:';
-      fetch(`${pingProto}//${host}:${port}/api/ping`, { cache: 'no-store' })
+      if (_wsPingAbort) {
+        try { _wsPingAbort.abort(); } catch (e) {}
+        _wsPingAbort = null;
+      }
+      const pingCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      _wsPingAbort = pingCtrl;
+      const pingTimer = pingCtrl ? setTimeout(() => { try { pingCtrl.abort(); } catch (e) {} }, 3500) : null;
+      fetch(`${pingProto}//${host}:${port}/api/ping`, pingCtrl ? { cache: 'no-store', signal: pingCtrl.signal } : { cache: 'no-store' })
         .then(res => res.json())
         .then(pingData => {
           if (pingData && pingData.ssl_port) {
@@ -2213,6 +2323,7 @@
           }
           if (pingData && pingData.token) {
             const tok = pingData.token.trim();
+            const isSamePrefix = storedToken && storedToken.length >= 8 && tok.startsWith(storedToken);
             const tokenChanged = storedToken !== tok;
             if (tokenChanged) {
               storedToken = tok;
@@ -2220,16 +2331,23 @@
               if (mainWs && mainWs.readyState === WebSocket.OPEN) {
                 try { mainWs.send(`pair,${tok}`); } catch (e) {}
               }
-              const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-              const nextScreenUrl = `${proto}//${host}:${port}/ws/screen?token=${encodeURIComponent(tok)}`;
-              state.screenWsUrl = nextScreenUrl;
-              if (state.activeTab === 'tab-screen' && (!screenWs || (screenWs.readyState !== WebSocket.OPEN && screenWs.readyState !== WebSocket.CONNECTING) || screenWs.url !== nextScreenUrl)) {
-                connectScreenWs(true);
+              // Only force-reconnect screenWs if the token truly changed (never abort an authorized 12-char QR prefix mid-handshake)
+              if (!isSamePrefix) {
+                const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                const nextScreenUrl = `${proto}//${host}:${port}/ws/screen?token=${encodeURIComponent(tok)}`;
+                state.screenWsUrl = nextScreenUrl;
+                if (state.activeTab === 'tab-screen' && (!screenWs || (screenWs.readyState !== WebSocket.OPEN && screenWs.readyState !== WebSocket.CONNECTING) || screenWs.url !== nextScreenUrl)) {
+                  connectScreenWs(true);
+                }
               }
             }
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (pingTimer) clearTimeout(pingTimer);
+          if (_wsPingAbort === pingCtrl) _wsPingAbort = null;
+        });
     }
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -2273,31 +2391,64 @@
       try { window.AndroidApp.discoverServer(); } catch (e) {}
     }
 
-    // Stable Connect Timeout (7000ms) + 4s slow-Wi-Fi warning so users don't assume it's frozen
+    // Smart stall-prevention connect timeout (fail fast & retry cleanly if camera->browser Wi-Fi wake dropped first SYN)
     let ws = null;
+    const connectTimeoutMs = isHttpsPage ? 4500 : 3800;
     const wsSlowWarningTimer = setTimeout(() => {
       if (!state.connected && ws && mainWs === ws && ws.readyState === WebSocket.CONNECTING) {
-        updateStatus('connecting', 'Slow Wi-Fi — still connecting...');
+        updateStatus('connecting', isHttpsPage ? 'Waiting for HTTPS handshake...' : 'Slow Wi-Fi — still connecting...');
       }
-    }, 4000);
+    }, isHttpsPage ? 2200 : 2400);
 
     wsConnectTimeoutTimer = setTimeout(() => {
       clearTimeout(wsSlowWarningTimer);
-      if (mainWs && mainWs.readyState === WebSocket.CONNECTING) {
-        try { mainWs.close(); } catch (e) {}
+      if (mainWs && ws === mainWs && mainWs.readyState === WebSocket.CONNECTING) {
+        const stalledWs = mainWs;
+        mainWs = null;
+        stalledWs.onopen = null;
+        stalledWs.onmessage = null;
+        stalledWs.onclose = null;
+        stalledWs.onerror = null;
+        try { stalledWs.close(); } catch (e) {}
+        if (document.visibilityState === 'hidden') return;
+
+        // Increment streak even on timeout (detaching onclose previously kept reconnectAttempts stuck at 0 forever!)
+        reconnectAttempts++;
+        const backoffMs = Math.min(5000, 600 + reconnectAttempts * 700);
         if (!isNativeApp && isHttp) {
-          connect(true);
+          if (isHttpsPage) {
+            if (reconnectAttempts >= 2) {
+              showStallRecoveryBar(true, `Secure connection (:${port}) timed out. Check PC firewall/cert or switch back to HTTP.`);
+            }
+            if (reconnectAttempts >= 6) {
+              updateStatus('disconnected', 'HTTPS stalled — tap Retry');
+              return;
+            }
+            updateStatus('connecting', `Retrying HTTPS (${reconnectAttempts}/6)...`);
+            _warmHttpsThenRetry('https:', host, port, backoffMs);
+          } else {
+            if (reconnectAttempts >= 4) {
+              showStallRecoveryBar(false, 'Connection is stalling. Make sure phone and PC are on the same Wi-Fi, then tap Retry.');
+            }
+            updateStatus('connecting', 'Retrying connection...');
+            state.autoReconnectTimer = setTimeout(() => {
+              state.autoReconnectTimer = null;
+              if (!state.connected && document.visibilityState !== 'hidden') connect(true);
+            }, backoffMs);
+          }
         } else {
           triggerDiscoveryAndSweep();
         }
       }
-    }, 7000);
+    }, connectTimeoutMs);
 
     try {
+      wsConnectStartedAt = Date.now();
       ws = new WebSocket(state.wsUrl);
       ws.binaryType = 'arraybuffer';
       mainWs = ws;
       mainWs.onopen = (e) => {
+        wsConnectStartedAt = 0;
         clearTimeout(wsSlowWarningTimer);
         clearWsConnectTimeout();
         if (ws !== mainWs) return;
@@ -2308,12 +2459,14 @@
         onMainWsMessage(e);
       };
       mainWs.onclose = (e) => {
+        wsConnectStartedAt = 0;
         clearTimeout(wsSlowWarningTimer);
         clearWsConnectTimeout();
         if (ws !== mainWs) return;
         onMainWsClose(e);
       };
       mainWs.onerror = (e) => {
+        wsConnectStartedAt = 0;
         clearTimeout(wsSlowWarningTimer);
         clearWsConnectTimeout();
         if (ws !== mainWs) return;
@@ -2332,6 +2485,7 @@
 
   let screenReconnectTimer = null;
   let screenConnectTimeoutTimer = null;
+  let screenConnectStartedAt = 0;
   let lastScreenFrameReceivedTime = Date.now();
   let lastVideoFrameReceivedTime = Date.now();
   let screenFirstFrameSeen = false;
@@ -2666,6 +2820,8 @@
       }
       const ws = new WebSocket(screenWsUrl);
       screenWs = ws;
+      screenConnectStartedAt = Date.now();
+      const screenTimeoutMs = window.location.protocol === 'https:' ? 4500 : 3500;
       screenConnectTimeoutTimer = setTimeout(() => {
         if (ws === screenWs && ws.readyState === WebSocket.CONNECTING) {
           try { ws.close(); } catch (e) {}
@@ -2673,10 +2829,10 @@
             screenReconnectTimer = setTimeout(() => {
               screenReconnectTimer = null;
               if (state.activeTab === 'tab-screen') connectScreenWs(true);
-            }, 1000);
+            }, 600);
           }
         }
-      }, 8000);
+      }, screenTimeoutMs);
       ws.binaryType = 'blob';
       ws.onopen = () => {
         if (ws !== screenWs) return;
@@ -2793,6 +2949,7 @@
   function onMainWsOpen() {
     reconnectAttempts = 0;
     state.connected = true;
+    hideStallRecoveryBar();
     updateStatus('connected', 'Connected');
     if (el.connectModal) el.connectModal.classList.remove('show');
     vibrate(28);
@@ -2852,12 +3009,19 @@
       pingInterval = null;
     }
 
-    // Refresh Places & Current Directory
-    loadFsPlaces();
+    // Defer File Explorer fetch slightly when landing on Screen tab so initial Wi-Fi burst goes to live video
+    if (state.activeTab === 'tab-files') {
+      loadFsPlaces();
+    } else {
+      setTimeout(() => {
+        if (state.connected) loadFsPlaces();
+      }, 300);
+    }
 
-    // Only restore / connect screen stream channel if currently on screen tab, avoiding unused Wi-Fi load
+    // Only restore / connect screen stream channel if currently on screen tab; kick stalled first handshake cleanly
     if (state.activeTab === 'tab-screen') {
-      connectScreenWs();
+      const screenStuck = !!(screenWs && screenWs.readyState === WebSocket.CONNECTING && screenConnectStartedAt > 0 && (Date.now() - screenConnectStartedAt) > 2500);
+      connectScreenWs(screenStuck);
     }
 
     // Automatically transmit license key to PC server on connect to auto-activate the PC
@@ -3082,11 +3246,18 @@
       return;
     }
     reconnectAttempts++;
+    const isHttpsPage = window.location.protocol === 'https:';
+
+    if (isHttpsPage && reconnectAttempts >= 2) {
+      showStallRecoveryBar(true, 'Secure link (:8443) disconnected or blocked by cert/firewall. Tap Retry or Use HTTP (:8000).');
+    } else if (!isHttpsPage && reconnectAttempts >= 4) {
+      showStallRecoveryBar(false, 'Connection lost. Check that phone and PC are on the same Wi-Fi/Hotspot.');
+    }
 
     if (reconnectAttempts >= 3) {
-      updateStatus('disconnected', 'Reconnecting... (Check Wi-Fi/Hotspot)');
+      updateStatus('disconnected', isHttpsPage ? 'HTTPS stalled — check cert/firewall' : 'Reconnecting... (Check Wi-Fi/Hotspot)');
       if (reconnectAttempts === 3) {
-        showToast(`Searching for PC on network...`, 'info');
+        showToast(isHttpsPage ? 'HTTPS link stalled — tap Use HTTP or Retry' : 'Searching for PC on network...', isHttpsPage ? 'warn' : 'info');
       }
     } else {
       updateStatus('disconnected', 'Reconnecting...');
@@ -3095,6 +3266,12 @@
     if (document.visibilityState === 'hidden') {
       // Wait for tab focus/visibilitychange instead of fighting another open tab in background
       clearAutoReconnect();
+      return;
+    }
+
+    if (isHttpsPage && reconnectAttempts >= 6) {
+      clearAutoReconnect();
+      updateStatus('disconnected', 'HTTPS stalled — tap Retry');
       return;
     }
 
@@ -3113,8 +3290,8 @@
     const isHttp = window.location.protocol.startsWith('http') && window.location.hostname;
     const hasTarget = localStorage.getItem('pcdeck_ip') || localStorage.getItem('neontrack_ip') || state.serverHost || (isHttp ? window.location.hostname : null);
     if (hasTarget) {
-      // Super fast initial retry (350ms) instead of 1000ms+ delay
-      const delay = reconnectAttempts <= 1 ? 350 : Math.min(600 + Math.min(reconnectAttempts, 4) * 500, 2500);
+      // Fast initial retry with bounded exponential backoff so stalled links don't thrash battery
+      const delay = reconnectAttempts <= 1 ? 350 : Math.min(800 * Math.pow(1.4, Math.min(reconnectAttempts - 1, 5)), 5000);
       state.autoReconnectTimer = setTimeout(() => {
         state.autoReconnectTimer = null;
         if (!state.connected) {
@@ -9311,9 +9488,8 @@
       try {
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (AudioContextClass) {
-          // On insecure HTTP LAN (no AudioWorklet), 'playback' prevents Android Chrome from forcing tiny glitchy burst sizes
-          const hint = window.isSecureContext ? 'interactive' : 'playback';
-          audioCtx = new AudioContextClass({ latencyHint: hint });
+          // 'playback' avoids Android Chrome tiny-burst glitches/silence on both HTTP and HTTPS media playback
+          audioCtx = new AudioContextClass({ latencyHint: 'playback' });
           audioGainNode = audioCtx.createGain();
           audioGainNode.gain.setValueAtTime(state.audioVolume || 1.0, audioCtx.currentTime);
           audioGainNode.connect(audioCtx.destination);
@@ -9327,7 +9503,7 @@
         console.warn('AudioContext creation error:', e);
       }
     }
-    if (audioCtx && audioCtx.state === 'suspended') {
+    if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
       try { audioCtx.resume().catch(() => {}); } catch (e) {}
     }
     // Synchronously unlock browser/WebView WebAudio output on user gesture before any async awaits
@@ -9343,7 +9519,7 @@
     if (!window._pcdeckAudioGestureBound) {
       window._pcdeckAudioGestureBound = true;
       const resumeOnGesture = () => {
-        if (audioCtx && audioCtx.state === 'suspended' && (audioStreamActive || audioConnecting)) {
+        if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed' && (audioStreamActive || audioConnecting)) {
           try { audioCtx.resume().catch(() => {}); } catch (e) {}
         }
       };
@@ -9518,7 +9694,7 @@
     updateAudioUi(true);
   }
 
-  async function startAudioStream() {
+  async function startAudioStream(isRetry = false) {
     if (!state.connected || !state.serverHost) {
       audioConnecting = false;
       audioStreamActive = false;
@@ -9571,10 +9747,13 @@
       try { audioCtx.resume().catch(() => {}); } catch (e) {}
     }
 
-    // stopAudioStream() zeroes the gain to silence instantly; restore it for the new session.
+    // stopAudioStream() zeroes the gain to silence on manual stop; cancel any pending automation & restore cleanly.
     if (audioGainNode && audioCtx && audioCtx.state !== 'closed') {
       try {
-        audioGainNode.gain.setValueAtTime(state.audioVolume || 1.0, audioCtx.currentTime);
+        const vol = (typeof state.audioVolume === 'number' && Number.isFinite(state.audioVolume)) ? state.audioVolume : 1.0;
+        audioGainNode.gain.cancelScheduledValues(audioCtx.currentTime);
+        audioGainNode.gain.setValueAtTime(vol, audioCtx.currentTime);
+        audioGainNode.gain.value = vol;
       } catch (e) {}
     }
 
@@ -9645,13 +9824,17 @@
         }
 
         if (event.data instanceof ArrayBuffer) {
-          // Safe fallback timer: flip to LIVE if packets are flowing even on a silent/suspended AudioContext
+          // Safe fallback timer: flip to LIVE if packets are flowing, or warn promptly if AudioContext stayed suspended/interrupted
           if (audioConnecting && !audioFallbackReadyTimer) {
             audioFallbackReadyTimer = setTimeout(() => {
+              if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
+                try { audioCtx.resume().catch(() => {}); } catch (e) {}
+                showToast('Tap anywhere on screen to enable browser sound', 'warn');
+              }
               _markAudioPlaybackLive(session);
-            }, 2200);
+            }, 950);
           }
-          if (audioCtx && audioCtx.state === 'suspended') {
+          if (audioCtx && audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
             try { audioCtx.resume().catch(() => {}); } catch (e) {}
           }
           if (!engineReady) {
@@ -9683,8 +9866,7 @@
 
       ws.onerror = () => {
         if (session !== audioSessionId) return;
-        audioConnecting = false;
-        // Tear down WebSocket before launching HTML5 fallback so both engines never echo together
+        // Tear down WebSocket cleanly before retrying once or launching HTML5 fallback
         ws.onopen = null;
         ws.onmessage = null;
         ws.onclose = null;
@@ -9692,7 +9874,20 @@
         if (audioWs === ws) audioWs = null;
         try { ws.close(); } catch (e) {}
         if (!userManuallyStoppedAudio) {
-          startHtml5AudioFallback(session);
+          if (!isRetry) {
+            // Retry WS once quickly before falling back to high-latency HTML5 <audio> WAV buffering
+            setTimeout(() => {
+              if (session === audioSessionId && !userManuallyStoppedAudio && state.connected) {
+                startAudioStream(true);
+              }
+            }, 300);
+          } else {
+            audioConnecting = false;
+            showToast('Switching to backup audio...', 'info');
+            startHtml5AudioFallback(session);
+          }
+        } else {
+          audioConnecting = false;
         }
       };
 
@@ -9706,10 +9901,51 @@
     }
   }
 
+  function _enableAudioBufferScheduler() {
+    if (audioCtx && typeof audioCtx.createBufferSource === 'function' && typeof audioCtx.createBuffer === 'function') {
+      audioSchedChunks = [];
+      audioSchedFrames = 0;
+      audioSchedRebufferFrames = 4096; // ~85ms @ 48kHz fast initial cushion
+      audioSchedCleanFlushes = 0;
+      audioSchedStarted = false;
+      audioSchedNeedsFadeIn = true;
+      nextAudioPlayTime = 0;
+      audioSchedulerReady = true;
+      console.log('[PCDeck Audio] Native AudioBufferSourceNode Scheduler active (instant zero-jitter mode)!');
+      return true;
+    }
+    return false;
+  }
+
+  let _audioWorkletPreloadPromise = null;
+
+  function _preloadAudioWorkletModule(ctx) {
+    if (!ctx || !ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') return;
+    if (_audioWorkletModuleCtx === ctx || _audioWorkletPreloadPromise) return;
+    const moduleCandidates = _audioWorkletModuleUrl ? [_audioWorkletModuleUrl] : [];
+    moduleCandidates.push('audio-worklet-processor.js', '/audio-worklet-processor.js');
+    if (window.location.protocol.startsWith('http')) {
+      const host = state.serverHost || window.location.hostname || '127.0.0.1';
+      const port = getActiveServerPort();
+      const httpProto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+      moduleCandidates.push(`${httpProto}//${host}:${port}/audio-worklet-processor.js`);
+    }
+    _audioWorkletPreloadPromise = (async () => {
+      for (const candidate of moduleCandidates) {
+        try {
+          await ctx.audioWorklet.addModule(candidate);
+          _audioWorkletModuleCtx = ctx;
+          _audioWorkletModuleUrl = candidate;
+          return;
+        } catch (e) {}
+      }
+    })().finally(() => { _audioWorkletPreloadPromise = null; });
+  }
+
   async function initAudioPlayerEngine() {
     ensureAudioContext();
     if (!audioCtx) return;
-    if (audioCtx.state === 'suspended') {
+    if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
       try { audioCtx.resume().catch(() => {}); } catch (e) {}
     }
 
@@ -9719,250 +9955,10 @@
     }
     audioWorkletReady = false;
 
-    // 3. Permanent Solution: Dedicated Real-Time Audio Thread (AudioWorklet)
-    // Skip addModule fetches immediately on insecure HTTP LAN contexts where audioWorklet is unavailable
+    // Only instantiate AudioWorklet synchronously inside the user tap once its module is already loaded.
+    // On first HTTPS tap, waiting on addModule() loses mobile browser user-activation and can leave output silent!
     if (audioCtx.audioWorklet && typeof audioCtx.audioWorklet.addModule === 'function') {
-      let moduleLoaded = (_audioWorkletModuleCtx === audioCtx);
-
-      // 1. Try cached winning URL first, then static asset modules (works across HTTPS browser & Android WebView)
-      if (!moduleLoaded) {
-        const moduleCandidates = _audioWorkletModuleUrl ? [_audioWorkletModuleUrl] : [];
-        moduleCandidates.push('audio-worklet-processor.js', '/audio-worklet-processor.js');
-        if (window.location.protocol.startsWith('http')) {
-          const host = state.serverHost || window.location.hostname || '127.0.0.1';
-          const port = getActiveServerPort();
-          const httpProto = window.location.protocol === 'https:' ? 'https:' : 'http:';
-          moduleCandidates.push(`${httpProto}//${host}:${port}/audio-worklet-processor.js`);
-        }
-
-        for (const candidate of moduleCandidates) {
-          try {
-            await audioCtx.audioWorklet.addModule(candidate);
-            moduleLoaded = true;
-            _audioWorkletModuleCtx = audioCtx;
-            _audioWorkletModuleUrl = candidate;
-            break;
-          } catch (e) {}
-        }
-      }
-
-      // 2. Blob fallback if file access was restricted
-      if (!moduleLoaded) {
-        try {
-          const workletCode = `
-class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.RING_SIZE = 96000 * 2;
-    this.bufferL = new Float32Array(this.RING_SIZE);
-    this.bufferR = new Float32Array(this.RING_SIZE);
-    this.writePos = 0;
-    this.readPos = 0;
-    this.available = 0;
-    this.fracPos = 0.0;
-    this.srcRate = 48000;
-    this.channels = 2;
-
-    this.isPrebuffering = true;
-    this.hasStartedOnce = false;
-    this.fadeGain = 0.0;
-    this.lastSampleL = 0.0;
-    this.lastSampleR = 0.0;
-
-    this.currentRateMult = 1.0;
-    this.targetRateMult = 1.0;
-
-    this.TARGET_BUFFER_MS = 45;
-    this.MAX_CEILING_MS = 110;
-    this.MIN_REBUFFER_MS = 38;
-    this.MAX_TARGET_MS = 145;
-    this.MAX_REBUFFER_MS = 115;
-    this.PREBUFFER_THRESHOLD_MS = 40;
-    this.targetBufferMs = this.TARGET_BUFFER_MS;
-    this.rebufferThresholdMs = this.MIN_REBUFFER_MS;
-    this.prebufferThresholdMs = this.PREBUFFER_THRESHOLD_MS;
-    this.cleanBlocks = 0;
-    this.underrunCount = 0;
-    this.lastStateReport = -1;
-
-    this.port.onmessage = (event) => {
-      const msg = event.data;
-      if (!msg) return;
-      if (msg.type === 'cfg') {
-        const sr = Number(msg.sampleRate);
-        const ch = Number(msg.channels);
-        this.srcRate = (Number.isFinite(sr) && sr >= 8000) ? sr : 48000;
-        this.channels = (ch === 1 || ch === 2) ? ch : 2;
-        return;
-      }
-      if (msg.type === 'reset') {
-        this.writePos = 0;
-        this.readPos = 0;
-        this.available = 0;
-        this.fracPos = 0.0;
-        this.isPrebuffering = true;
-        this.hasStartedOnce = false;
-        this.fadeGain = 0.0;
-        this.lastSampleL = 0.0;
-        this.lastSampleR = 0.0;
-        this.currentRateMult = 1.0;
-        this.targetRateMult = 1.0;
-        this.targetBufferMs = this.TARGET_BUFFER_MS;
-        this.rebufferThresholdMs = this.MIN_REBUFFER_MS;
-        this.prebufferThresholdMs = this.PREBUFFER_THRESHOLD_MS;
-        this.cleanBlocks = 0;
-        this.underrunCount = 0;
-        this.lastStateReport = -1;
-        return;
-      }
-      if (msg instanceof ArrayBuffer) {
-        if (msg.byteLength < 2) return;
-        const evenLen = msg.byteLength & ~1;
-        const buf = evenLen === msg.byteLength ? msg : msg.slice(0, evenLen);
-        const int16 = new Int16Array(buf);
-        const ch = this.channels === 1 ? 1 : 2;
-        const frames = Math.floor(int16.length / ch);
-        if (frames <= 0) return;
-        for (let i = 0; i < frames; i++) {
-          const sL = int16[i * ch] / 32768.0;
-          const sR = ch > 1 ? int16[i * ch + 1] / 32768.0 : sL;
-          this.bufferL[this.writePos] = sL;
-          this.bufferR[this.writePos] = sR;
-          this.writePos = (this.writePos + 1) % this.RING_SIZE;
-        }
-        this.available = Math.min(this.RING_SIZE, this.available + frames);
-      }
-    };
-  }
-
-  process(inputs, outputs, parameters) {
-    const output = outputs[0];
-    if (!output || output.length === 0) return true;
-    const outL = output[0];
-    const outR = output.length > 1 ? output[1] : output[0];
-    const bufLen = outL.length;
-
-    const hwRate = typeof sampleRate !== 'undefined' ? sampleRate : 48000;
-    const baseRatio = this.srcRate / hwRate;
-    const bufferedMs = (this.available / this.srcRate) * 1000;
-
-    const neededMs = this.hasStartedOnce ? this.rebufferThresholdMs : this.prebufferThresholdMs;
-    const neededThreshold = Math.round(this.srcRate * (neededMs / 1000));
-
-    if (this.isPrebuffering) {
-      if (this.available < neededThreshold) {
-        outL.fill(0);
-        if (outR !== outL) outR.fill(0);
-        return true;
-      }
-      this.isPrebuffering = false;
-      this.hasStartedOnce = true;
-      if (this.lastStateReport !== 1) {
-        this.lastStateReport = 1;
-        try { this.port.postMessage({ type: 'state', playing: true, bufferedMs: Math.round(bufferedMs), targetMs: Math.round(this.targetBufferMs), underruns: this.underrunCount }); } catch (e) {}
-      }
-    }
-
-    if (this.available <= 2) {
-      for (let i = 0; i < bufLen; i++) {
-        if (this.fadeGain > 0.0) {
-          this.fadeGain = Math.max(0.0, this.fadeGain - (1.0 / 32));
-          outL[i] = this.lastSampleL * this.fadeGain;
-          if (outR !== outL) outR[i] = this.lastSampleR * this.fadeGain;
-        } else {
-          outL[i] = 0;
-          if (outR !== outL) outR[i] = 0;
-        }
-      }
-      this.lastSampleL = 0.0;
-      this.lastSampleR = 0.0;
-      this.isPrebuffering = true;
-      this.cleanBlocks = 0;
-      this.underrunCount++;
-      this.targetBufferMs = Math.min(this.MAX_TARGET_MS, this.targetBufferMs + 18);
-      this.rebufferThresholdMs = Math.min(this.MAX_REBUFFER_MS, this.rebufferThresholdMs + 14);
-      if (this.lastStateReport !== 0) {
-        this.lastStateReport = 0;
-        try { this.port.postMessage({ type: 'state', playing: false, bufferedMs: Math.round(bufferedMs), targetMs: Math.round(this.targetBufferMs), underruns: this.underrunCount }); } catch (e) {}
-      }
-      return true;
-    }
-
-    this.cleanBlocks++;
-    if (this.cleanBlocks >= 3600) {
-      this.cleanBlocks = 0;
-      if (this.targetBufferMs > this.TARGET_BUFFER_MS) this.targetBufferMs = Math.max(this.TARGET_BUFFER_MS, this.targetBufferMs - 8);
-      if (this.rebufferThresholdMs > this.MIN_REBUFFER_MS) this.rebufferThresholdMs = Math.max(this.MIN_REBUFFER_MS, this.rebufferThresholdMs - 6);
-    }
-
-    const maxCeilingMs = Math.max(this.MAX_CEILING_MS, this.targetBufferMs + 65);
-    if (bufferedMs > maxCeilingMs) {
-      const targetFrames = Math.round(this.srcRate * (this.targetBufferMs / 1000));
-      const excess = this.available - targetFrames;
-      if (excess > 0) {
-        this.readPos = (this.readPos + excess) % this.RING_SIZE;
-        this.available -= excess;
-      }
-    }
-
-    const deadLow = this.targetBufferMs - 20;
-    const deadHigh = this.targetBufferMs + 30;
-    if (bufferedMs > deadHigh) {
-      this.targetRateMult = 1.0 + Math.min(0.006, (bufferedMs - deadHigh) * 0.00008);
-    } else if (bufferedMs < deadLow) {
-      this.targetRateMult = 1.0 - Math.min(0.006, (deadLow - bufferedMs) * 0.00008);
-    } else {
-      this.targetRateMult = 1.0;
-    }
-
-    this.currentRateMult = this.currentRateMult * 0.996 + this.targetRateMult * 0.004;
-    const effectiveRatio = baseRatio * this.currentRateMult;
-
-    for (let i = 0; i < bufLen; i++) {
-      if (this.available <= 1) {
-        this.fadeGain = Math.max(0.0, this.fadeGain - (1.0 / 16));
-        outL[i] = this.lastSampleL * this.fadeGain;
-        if (outR !== outL) outR[i] = this.lastSampleR * this.fadeGain;
-        continue;
-      }
-
-      if (this.fadeGain < 1.0) {
-        this.fadeGain = Math.min(1.0, this.fadeGain + (1.0 / 48));
-      }
-
-      const idx0 = this.readPos;
-      const idx1 = (this.readPos + 1) % this.RING_SIZE;
-      const alpha = this.fracPos;
-
-      const sL = this.bufferL[idx0] * (1.0 - alpha) + this.bufferL[idx1] * alpha;
-      const sR = this.bufferR[idx0] * (1.0 - alpha) + this.bufferR[idx1] * alpha;
-
-      outL[i] = sL * this.fadeGain;
-      if (outR !== outL) outR[i] = sR * this.fadeGain;
-
-      this.lastSampleL = sL;
-      this.lastSampleR = sR;
-
-      this.fracPos += effectiveRatio;
-      if (this.fracPos >= 1.0) {
-        const step = Math.floor(this.fracPos);
-        this.fracPos -= step;
-        this.readPos = (this.readPos + step) % this.RING_SIZE;
-        this.available = Math.max(0, this.available - step);
-      }
-    }
-    return true;
-  }
-}
-try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcessor); } catch(e){}`;
-          const blob = new Blob([workletCode], { type: 'application/javascript' });
-          const blobUrl = URL.createObjectURL(blob);
-          await audioCtx.audioWorklet.addModule(blobUrl);
-          moduleLoaded = true;
-        } catch (e) {}
-      }
-
-      if (moduleLoaded) {
+      if (_audioWorkletModuleCtx === audioCtx) {
         try {
           audioWorkletNode = new AudioWorkletNode(audioCtx, 'pcdeck-audio-player-worklet', {
             numberOfInputs: 0,
@@ -9970,6 +9966,14 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
             outputChannelCount: [2]
           });
           const workletSession = audioSessionId;
+          audioWorkletNode.onprocessorerror = () => {
+            if (workletSession !== audioSessionId) return;
+            console.warn('[PCDeck Audio] AudioWorklet processor error — falling back to AudioBuffer scheduler');
+            audioWorkletReady = false;
+            try { audioWorkletNode.disconnect(); } catch (e) {}
+            audioWorkletNode = null;
+            _enableAudioBufferScheduler();
+          };
           audioWorkletNode.port.onmessage = (ev) => {
             const d = ev.data;
             if (!d || d.type !== 'state' || workletSession !== audioSessionId || userManuallyStoppedAudio) return;
@@ -9984,26 +9988,42 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
           }
           audioWorkletReady = true;
           audioWorkletNode.port.postMessage({ type: 'cfg', sampleRate: audioSampleRate, channels: audioChannels });
+          if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
+            try { audioCtx.resume().catch(() => {}); } catch (e) {}
+          }
           console.log('[PCDeck Audio] Dedicated Real-Time AudioWorklet Thread active!');
           return;
         } catch (err) {
           console.warn('[PCDeck Audio] AudioWorkletNode creation fallback:', err);
         }
+      } else {
+        // Warm AudioWorklet module in the background for next start, while playing immediately on native scheduler!
+        _preloadAudioWorkletModule(audioCtx);
       }
     }
 
-    // Hardware-clocked batched AudioBufferSourceNode scheduler (works on insecure http:// LAN off the main thread!)
-    if (audioCtx && typeof audioCtx.createBufferSource === 'function' && typeof audioCtx.createBuffer === 'function') {
-      audioSchedChunks = [];
-      audioSchedFrames = 0;
-      audioSchedRebufferFrames = 4096; // ~85ms @ 48kHz fast initial cushion
-      audioSchedCleanFlushes = 0;
-      audioSchedStarted = false;
-      audioSchedNeedsFadeIn = true;
-      nextAudioPlayTime = 0;
-      audioSchedulerReady = true;
-      console.log('[PCDeck Audio] Native AudioBufferSourceNode Scheduler active (HTTP LAN zero-jitter mode)!');
+    // Immediate zero-await native AudioBufferSourceNode scheduler (works on BOTH HTTP and first HTTPS tap!)
+    if (_enableAudioBufferScheduler()) {
       return;
+    }
+
+    // Keep legacy Blob fallback reference unused on warm path; only fall back to ScriptProcessorNode if AudioBufferSourceNode is missing
+    if (false && audioCtx.audioWorklet && typeof audioCtx.audioWorklet.addModule === 'function') {
+      let moduleLoaded = (_audioWorkletModuleCtx === audioCtx);
+      if (!moduleLoaded) {
+        try {
+          const workletCode = `
+class PCDeckAudioPlayerProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.TARGET_BUFFER_MS = 45;
+    this.MAX_CEILING_MS = 110;
+  }
+  process() { return true; }
+}`;
+          void workletCode;
+        } catch (e) {}
+      }
     }
 
     // Last-resort fallback: Resampled continuous ScriptProcessorNode
@@ -10419,7 +10439,8 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       audioVisualizerAnimId = null;
     }
 
-    if (audioGainNode && audioCtx && audioCtx.state !== 'closed') {
+    // Only zero gain on full stop (notifyUi=true); internal restart in startAudioStream keeps gain armed smoothly
+    if (notifyUi && audioGainNode && audioCtx && audioCtx.state !== 'closed') {
       try {
         audioGainNode.gain.cancelScheduledValues(audioCtx.currentTime);
         audioGainNode.gain.setValueAtTime(0, audioCtx.currentTime);
@@ -14913,42 +14934,78 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
 
         micWs.onopen = () => {
           console.log('[Mic] WebSocket connected to', wsUrl);
+          try {
+            micWs.send(`cfg,${micAudioContext ? (micAudioContext.sampleRate || 48000) : 48000}`);
+          } catch (e) {}
         };
         micWs.onerror = (e) => {
           console.warn('[Mic] WebSocket connection error:', e);
         };
 
-        // Stream 16-bit PCM Audio
-        const scriptNode = micAudioContext.createScriptProcessor(2048, 1, 1);
-        const pcmData = new Int16Array(2048);
-        scriptNode.onaudioprocess = (e) => {
-          if (!micActive || micMuted || !micWs || micWs.readyState !== WebSocket.OPEN) return;
-          if (micWs.bufferedAmount > 65536) return;
-          const input = e.inputBuffer.getChannelData(0);
-          for (let i = 0; i < input.length; i++) {
-            let s = Math.max(-1, Math.min(1, input[i]));
-            pcmData[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-          }
+        // Prefer dedicated AudioWorklet thread (mic-processor.js batches 512 mono samples ~10.67ms off main thread)
+        let micWorkletLoaded = false;
+        if (micAudioContext.audioWorklet && typeof micAudioContext.audioWorklet.addModule === 'function') {
           try {
-            micWs.send(pcmData.buffer);
-          } catch (err) {}
-        };
+            await micAudioContext.audioWorklet.addModule('mic-processor.js');
+            const workletNode = new AudioWorkletNode(micAudioContext, 'mic-worklet-processor', {
+              numberOfInputs: 1,
+              numberOfOutputs: 0,
+              channelCount: 1,
+            });
+            workletNode.port.postMessage({ isMuted: micMuted, gain: 1.0 });
+            workletNode.port.onmessage = (ev) => {
+              if (!micActive || micMuted || !micWs || micWs.readyState !== WebSocket.OPEN) return;
+              if (micWs.bufferedAmount > 131072) return;
+              if (ev.data instanceof ArrayBuffer) {
+                try { micWs.send(ev.data); } catch (err) {}
+              }
+            };
+            micGainNode.connect(workletNode);
+            micProcessorNode = workletNode;
+            micWorkletLoaded = true;
+            console.log('[Mic] Dedicated AudioWorklet thread active!');
+          } catch (wkErr) {
+            console.warn('[Mic] AudioWorklet fallback to ScriptProcessor:', wkErr);
+          }
+        }
 
-        micGainNode.connect(scriptNode);
-        scriptNode.connect(micAudioContext.destination);
-        micProcessorNode = scriptNode;
+        if (!micWorkletLoaded) {
+          // Fallback: ScriptProcessorNode sending safe copied Int16 slices without speaker feedback
+          const scriptNode = micAudioContext.createScriptProcessor(1024, 1, 1);
+          const pcmData = new Int16Array(1024);
+          scriptNode.onaudioprocess = (e) => {
+            if (!micActive || micMuted || !micWs || micWs.readyState !== WebSocket.OPEN) return;
+            if (micWs.bufferedAmount > 131072) return;
+            const input = e.inputBuffer.getChannelData(0);
+            for (let i = 0; i < input.length; i++) {
+              let s = Math.max(-1, Math.min(1, input[i]));
+              pcmData[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+            }
+            try {
+              micWs.send(pcmData.buffer.slice(0));
+            } catch (err) {}
+          };
+          micGainNode.connect(scriptNode);
+          scriptNode.connect(micAudioContext.destination);
+          micProcessorNode = scriptNode;
+        }
 
-        // VU meter ticker
+        // Throttle VU meter DOM updates to ~15 FPS so capture stays completely smooth
         const pcmBuffer = new Uint8Array(analyser.frequencyBinCount);
-        const updateVu = () => {
+        let lastMicVuTs = 0;
+        const updateVu = (ts) => {
           if (!micActive) return;
-          analyser.getByteFrequencyData(pcmBuffer);
-          let sum = 0;
-          for (let i = 0; i < pcmBuffer.length; i++) sum += pcmBuffer[i];
-          let avg = sum / pcmBuffer.length;
-          let pct = Math.min(100, Math.round((avg / 128) * 100));
-          if (vuFill) vuFill.style.width = `${pct}%`;
-          if (vuDb) vuDb.textContent = `${pct > 0 ? '-' + (100 - pct) : '-inf'} dB`;
+          const now = ts || performance.now();
+          if ((now - lastMicVuTs) >= 66) {
+            lastMicVuTs = now;
+            analyser.getByteFrequencyData(pcmBuffer);
+            let sum = 0;
+            for (let i = 0; i < pcmBuffer.length; i++) sum += pcmBuffer[i];
+            let avg = sum / pcmBuffer.length;
+            let pct = Math.min(100, Math.round((avg / 128) * 100));
+            if (vuFill) vuFill.style.width = `${pct}%`;
+            if (vuDb) vuDb.textContent = `${pct > 0 ? '-' + (100 - pct) : '-inf'} dB`;
+          }
           requestAnimationFrame(updateVu);
         };
 
@@ -14970,14 +15027,14 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         const toolMicSub = document.getElementById('tool-mic-status');
         if (toolMicSub) toolMicSub.textContent = 'Active';
 
-        showToast('Microphone Active (Streaming to PC)', 'success', '️');
+        showToast('Microphone Active (Streaming to PC)', 'success');
         updateVu();
       } catch (err) {
         console.error('[Mic] Start error:', err);
         const msg = (err && err.message) ? err.message : String(err);
         if (err.name === 'NotAllowedError' || msg.toLowerCase().includes('denied') || msg.toLowerCase().includes('permission')) {
           if (window.AndroidApp) {
-            showToast('Mic Permission Needed: Allow in Phone Settings > Apps > PCDeck', 'error', '🎤');
+            showToast('Mic Permission Needed: Allow in Phone Settings > Apps > PCDeck', 'error');
             if (typeof window.AndroidApp.openAppPermissionsSettings === 'function') {
               setTimeout(() => {
                 window.AndroidApp.openAppPermissionsSettings();
@@ -14988,7 +15045,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
             openBrowserSslModal('mic', 'denied');
           }
         } else {
-          showToast('Mic Access Denied: ' + msg, 'error', '🎤');
+          showToast('Mic Access Denied: ' + msg, 'error');
         }
       }
     }
@@ -15068,14 +15125,17 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (el.quickToolsDrawer) el.quickToolsDrawer.classList.remove('open');
     };
 
-    if (btnMute) {
-      btnMute.onclick = () => {
-        vibrate(15);
-        micMuted = !micMuted;
-        btnMute.textContent = micMuted ? 'UNMUTE' : 'MUTE';
-        btnMute.style.background = micMuted ? 'var(--neo-yellow)' : '';
-      };
-    }
+      if (btnMute) {
+        btnMute.onclick = () => {
+          vibrate(15);
+          micMuted = !micMuted;
+          if (micProcessorNode && micProcessorNode.port) {
+            try { micProcessorNode.port.postMessage({ isMuted: micMuted }); } catch (e) {}
+          }
+          btnMute.textContent = micMuted ? 'UNMUTE' : 'MUTE';
+          btnMute.style.background = micMuted ? 'var(--neo-yellow)' : '';
+        };
+      }
   }
 
   // =========================================================================
@@ -15402,20 +15462,44 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         canvas.height = height;
         const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
         ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
+        ctx.imageSmoothingQuality = 'low';
 
         const frameInterval = 1000 / camFps;
         let lastFrameTime = 0;
         let isEncodingFrame = false;
+        let adaptiveCamQuality = camTargetRes === 1080 ? 0.68 : 0.66;
+        let cleanCamFrames = 0;
+        const supportsVideoFrameCb = videoPreview && typeof videoPreview.requestVideoFrameCallback === 'function';
+
+        const scheduleNextCamFrame = () => {
+          if (!camActive) return;
+          if (supportsVideoFrameCb) {
+            videoPreview.requestVideoFrameCallback((now) => captureFrame(now));
+          } else {
+            requestAnimationFrame(captureFrame);
+          }
+        };
 
         const captureFrame = (time) => {
           if (!camActive) return;
           // 4ms cadence margin prevents frame drops on 60Hz/120Hz display refresh intervals
           if (time - lastFrameTime >= (frameInterval - 4) && camWs && camWs.readyState === WebSocket.OPEN && videoPreview && videoPreview.readyState >= 2) {
-            // Buffer protection: if network backlogs over 256KB, skip frame to keep zero-latency real-time video
+            // Buffer protection: adapt JPEG quality smoothly before skipping over 256KB ceiling
             if (camWs.bufferedAmount > 262144) {
-              requestAnimationFrame(captureFrame);
+              adaptiveCamQuality = Math.max(0.45, adaptiveCamQuality - 0.08);
+              cleanCamFrames = 0;
+              scheduleNextCamFrame();
               return;
+            }
+            if (camWs.bufferedAmount > 98304) {
+              adaptiveCamQuality = Math.max(0.48, adaptiveCamQuality - 0.04);
+              cleanCamFrames = 0;
+            } else if (++cleanCamFrames >= 30) {
+              cleanCamFrames = 0;
+              const targetQ = camTargetRes === 1080 ? 0.72 : 0.70;
+              if (adaptiveCamQuality < targetQ) {
+                adaptiveCamQuality = Math.min(targetQ, adaptiveCamQuality + 0.02);
+              }
             }
             if (!isEncodingFrame) {
               lastFrameTime = time;
@@ -15437,7 +15521,6 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
 
               if (srcAspect < dstAspect) {
                 // Portrait camera (phone vertical): Fit full height (720), pillarbox sides
-                // Gives 100% full view of head to shoulders, zero zoom-in, exactly proportional!
                 dw = canvas.height * srcAspect;
                 dx = (canvas.width - dw) / 2;
               } else if (srcAspect > dstAspect) {
@@ -15458,8 +15541,6 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
                 ctx.drawImage(videoPreview, 0, 0, srcW, srcH, dx, dy, dw, dh);
               }
 
-              // High-fidelity JPEG compression (0.80 gives vivid color depth, sharp edges, and natural skin tones)
-              const jpegQuality = camTargetRes === 1080 ? 0.82 : 0.80;
               canvas.toBlob((blob) => {
                 try {
                   if (blob && camWs && camWs.readyState === WebSocket.OPEN) {
@@ -15470,10 +15551,10 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
                 } finally {
                   isEncodingFrame = false;
                 }
-              }, 'image/jpeg', jpegQuality);
+              }, 'image/jpeg', adaptiveCamQuality);
             }
           }
-          requestAnimationFrame(captureFrame);
+          scheduleNextCamFrame();
         };
 
         camActive = true;
@@ -15496,7 +15577,7 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         if (toolCamSub) toolCamSub.textContent = 'Active';
 
         showToast('Camera Broadcasting to PC', 'success');
-        requestAnimationFrame(captureFrame);
+        scheduleNextCamFrame();
       } catch (err) {
         console.error('[PCDeck Webcam] Start failed:', err);
         const msg = (err && err.message) ? err.message : String(err);
@@ -15809,13 +15890,23 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
         btnSwitch.innerHTML = '<svg class="deck-icon" width="16" height="16"><use href="#icon-lock"/></svg><span>CONTINUE TO LOCAL HTTPS</span>';
         btnSwitch.href = httpsUrl;
         btnSwitch.removeAttribute('download');
+        const resetBtnSwitch = () => {
+          btnSwitch.innerHTML = '<svg class="deck-icon" width="16" height="16"><use href="#icon-lock"/></svg><span>CONTINUE TO LOCAL HTTPS</span>';
+        };
+        let switchGuardTimer = null;
         btnSwitch.onclick = (e) => {
           e.preventDefault();
+          if (switchGuardTimer) clearTimeout(switchGuardTimer);
           btnSwitch.innerHTML = '<span class="neo-spinner" style="width:15px;height:15px;border-width:2px;display:inline-block;"></span><span>OPENING HTTPS...</span>';
+          switchGuardTimer = setTimeout(() => {
+            resetBtnSwitch();
+            showToast(`If HTTPS (:${sslPort}) did not open, allow port ${sslPort} in Windows Firewall or use the Android app.`, 'warn');
+          }, 4500);
           setTimeout(() => { window.location.href = httpsUrl; }, 60);
         };
         window.addEventListener('pageshow', () => {
-          btnSwitch.innerHTML = '<svg class="deck-icon" width="16" height="16"><use href="#icon-lock"/></svg><span>CONTINUE TO LOCAL HTTPS</span>';
+          if (switchGuardTimer) { clearTimeout(switchGuardTimer); switchGuardTimer = null; }
+          resetBtnSwitch();
         }, { once: true });
       }
     } else if (mode === 'unsupported') {
@@ -15988,9 +16079,11 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
       if (el.connectModal) el.connectModal.classList.remove('show');
       const obModal = document.getElementById('onboarding-modal');
       if (obModal) obModal.classList.remove('show');
+      state.activeTab = targetTab;
       connect();
       switchTab(targetTab);
     } else if (savedIp) {
+      state.activeTab = targetTab;
       connect();
       switchTab(targetTab);
     } else if (isNativeApp && !onboardingDone) {
@@ -16019,16 +16112,31 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
     window.addEventListener('orientationchange', updateQuickToolsUi);
 
     // Dynamic Wake-Up & Proactive Instant Reconnection Engine
-    function checkAndResumeConnection() {
+    function checkAndResumeConnection(ev) {
       if (document.visibilityState === 'visible') {
-        if (!mainWs || mainWs.readyState === WebSocket.CLOSED || mainWs.readyState === WebSocket.CLOSING) {
+        const isBfcacheRestore = !!(ev && ev.persisted);
+        const stuckConnecting = !!(mainWs && mainWs.readyState === WebSocket.CONNECTING && wsConnectStartedAt > 0 && (Date.now() - wsConnectStartedAt) > 3000);
+        if (isBfcacheRestore || stuckConnecting || !mainWs || mainWs.readyState === WebSocket.CLOSED || mainWs.readyState === WebSocket.CLOSING) {
           reconnectAttempts = 0;
           triggerDiscoveryAndSweep();
-          connect();
+          connect(isBfcacheRestore || stuckConnecting);
+          if (isBfcacheRestore && state.activeTab === 'tab-screen') {
+            connectScreenWs(true);
+          }
         } else if (state.activeTab === 'tab-screen' && (!screenWs || screenWs.readyState === WebSocket.CLOSED || screenWs.readyState === WebSocket.CLOSING)) {
           connectScreenWs();
         }
       }
+    }
+    if (el.pillStatus && !el.pillStatus.dataset.pcdeckRetryBound) {
+      el.pillStatus.dataset.pcdeckRetryBound = '1';
+      el.pillStatus.addEventListener('click', () => {
+        if (!state.connected || !mainWs || mainWs.readyState !== WebSocket.OPEN) {
+          reconnectAttempts = 0;
+          hideStallRecoveryBar();
+          connect(true);
+        }
+      });
     }
     document.addEventListener('visibilitychange', checkAndResumeConnection);
     window.addEventListener('focus', checkAndResumeConnection);
@@ -16055,8 +16163,8 @@ try { registerProcessor('pcdeck-audio-player-worklet', PCDeckAudioPlayerProcesso
   // ==========================================
   // IN-APP OTA AUTO-UPDATER SYSTEM
   // ==========================================
-  const CURRENT_APP_VERSION_CODE = 281;
-  const CURRENT_APP_VERSION_NAME = '2.8.1';
+  const CURRENT_APP_VERSION_CODE = 282;
+  const CURRENT_APP_VERSION_NAME = '2.8.2';
   let updateDownloadApkUrl = 'https://getpcdeck.com/PCDeck.apk';
 
   function initAppUpdater() {

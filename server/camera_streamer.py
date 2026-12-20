@@ -265,6 +265,10 @@ class CameraStreamer:
         self._standby_frame = None
         self._latest_live_frame = None
         self._worker_thread = None
+        self._decode_thread = None
+        self._pending_jpeg: Optional[bytes] = None
+        self._pending_lock = threading.Lock()
+        self._pending_event = threading.Event()
         self._running = True
 
     def set_flip_horizontal(self, flip: bool):
@@ -396,6 +400,9 @@ class CameraStreamer:
     def close_device(self):
         """Full shutdown of camera hardware sink."""
         self._running = False
+        with self._pending_lock:
+            self._pending_jpeg = None
+        self._pending_event.set()
         with self.lock:
             self.is_active = False
             self.is_streaming_live = False
@@ -415,12 +422,41 @@ class CameraStreamer:
         self._worker_thread = threading.Thread(target=self._camera_pump_loop, daemon=True, name="PCDeckCamPump")
         self._worker_thread.start()
 
+    def _ensure_decode_worker(self):
+        if self._decode_thread and self._decode_thread.is_alive():
+            return
+        self._running = True
+        self._decode_thread = threading.Thread(target=self._decode_loop, daemon=True, name="PCDeckCamDecode")
+        self._decode_thread.start()
+
+    def _decode_loop(self):
+        """Latest-frame-wins background JPEG decode + virtual cam push (never blocks asyncio loop)."""
+        while self._running:
+            self._pending_event.wait(timeout=0.5)
+            self._pending_event.clear()
+            while self._running:
+                with self._pending_lock:
+                    jpeg = self._pending_jpeg
+                    self._pending_jpeg = None
+                if not jpeg:
+                    break
+                self.push_frame_bytes(jpeg)
+
+    def enqueue_frame_bytes(self, image_bytes: bytes):
+        """Non-blocking latest-frame-wins handoff for /ws/cam so slow frames never backlog or block sockets."""
+        if not image_bytes:
+            return
+        with self._pending_lock:
+            self._pending_jpeg = image_bytes
+        self._ensure_decode_worker()
+        self._pending_event.set()
+
     def _camera_pump_loop(self):
         """
         Watchdog keepalive & standby pump thread:
         When live frames are streaming from phone, push_frame_bytes outputs them directly
         to pyvirtualcam with zero latency (<2ms).
-        If the phone stalls or is idle (>120ms idle), this watchdog pumps hold frames
+        If the phone stalls or is idle (>250ms idle), this watchdog pumps hold frames
         (if recently stalled) or the clean standby card to keep DirectShow consumers
         (Zoom/Teams/Discord/OBS/Chrome) active and prevent frozen or green screens.
         """
@@ -429,13 +465,13 @@ class CameraStreamer:
                 now = time.time()
                 need_keepalive = False
                 frame_to_send = None
-                sleep_sec = 0.010
+                sleep_sec = 0.015
 
                 with self.lock:
                     if not self._running:
                         break
                     idle_duration = now - self.last_frame_time
-                    if idle_duration > 0.12:
+                    if idle_duration > 0.25:
                         need_keepalive = True
                         if idle_duration < 1.0 and self._latest_live_frame is not None:
                             frame_to_send = self._latest_live_frame
