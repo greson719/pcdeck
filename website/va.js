@@ -194,6 +194,29 @@
     s.src = '/_vercel/insights/script.js';
     document.head.appendChild(s);
 
+    // Cookieless Umami Cloud analytics for UTM campaign attribution (ep04/ep05) and free custom events
+    var u = document.createElement('script');
+    u.defer = true;
+    u.src = 'https://cloud.umami.is/script.js';
+    u.setAttribute('data-website-id', '22be537a-f895-4a22-a8d2-19681104541a');
+    u.setAttribute('data-domains', 'getpcdeck.com');
+    u.setAttribute('data-do-not-track', 'true');
+    document.head.appendChild(u);
+
+    function _vaEvent(name, data) {
+      try {
+        if (typeof window.va === 'function') {
+          window.va('event', data ? { name: name, data: data } : { name: name });
+        }
+      } catch (e) {}
+      try {
+        if (window.umami && typeof window.umami.track === 'function') {
+          if (data) window.umami.track(name, data);
+          else window.umami.track(name);
+        }
+      } catch (e) {}
+    }
+
     // Automated Custom Event Tracking for Downloads, Mobile Bridge, and Guide Navigation
     document.addEventListener('click', function (e) {
       if (isBlocked) return;
@@ -211,25 +234,25 @@
           href.indexOf('ms-windows-store:') !== -1 || 
           text.indexOf('ms store') !== -1 || 
           text.indexOf('microsoft store') !== -1) {
-        window.va('event', { name: 'cta_ms_store_click', data: { page: pagePath, location: loc } });
-        window.va('event', { name: 'download_windows_msstore' });
-        window.va('event', { name: 'download_windows' });
+        _vaEvent('cta_ms_store_click', { page: pagePath, location: loc });
+        _vaEvent('download_windows_msstore');
+        _vaEvent('download_windows');
       // Standalone Portable .exe (Secondary Windows Channel)
       } else if (href.indexOf('pcdeck.exe') !== -1 || 
                  href.indexOf('/download/windows') !== -1 || 
                  text.indexOf('download for windows') !== -1 || 
                  text.indexOf('download pcdeck.exe') !== -1 || 
                  text.indexOf('standalone .exe') !== -1) {
-        window.va('event', { name: 'cta_direct_exe_click', data: { page: pagePath } });
-        window.va('event', { name: 'download_windows_exe' });
-        window.va('event', { name: 'download_windows' });
+        _vaEvent('cta_direct_exe_click', { page: pagePath });
+        _vaEvent('download_windows_exe');
+        _vaEvent('download_windows');
       // Android APK Direct Download
       } else if (href.indexOf('pcdeck.apk') !== -1 || 
                  href.indexOf('/download/android') !== -1 || 
                  text.indexOf('download apk') !== -1 || 
                  text.indexOf('download pcdeck.apk') !== -1) {
-        window.va('event', { name: 'cta_apk_download_click', data: { page: pagePath } });
-        window.va('event', { name: 'download_android' });
+        _vaEvent('cta_apk_download_click', { page: pagePath });
+        _vaEvent('download_android');
       // Linux 1-Line Installer / Script
       } else if (href.indexOf('run_linux.sh') !== -1 || 
                  href.indexOf('install.sh') !== -1 || 
@@ -239,29 +262,29 @@
                  text.indexOf('curl') !== -1 ||
                  el.id === 'dl-linux' ||
                  el.id === 'btn-copy-linux') {
-        window.va('event', { name: 'cta_linux_copy_click', data: { page: pagePath } });
-        window.va('event', { name: 'download_linux' });
+        _vaEvent('cta_linux_copy_click', { page: pagePath });
+        _vaEvent('download_linux');
       // Pro Lifetime Checkout
       } else if (href.indexOf('dodopayments.com') !== -1 || 
                  text.indexOf('unlock pro') !== -1 || 
                  text.indexOf('get lifetime pro') !== -1 ||
                  (href.indexOf('/pricing') !== -1 && text.indexOf('pro') !== -1)) {
-        window.va('event', { name: 'cta_pro_checkout_click', data: { page: pagePath, plan: 'pro_lifetime' } });
+        _vaEvent('cta_pro_checkout_click', { page: pagePath, plan: 'pro_lifetime' });
       // Web Remote / Zero-Install Browser Launch
       } else if (href.indexOf('/connect') !== -1 || 
                  href.indexOf('/browser-pc-remote') !== -1 || 
                  text.indexOf('web remote') !== -1) {
-        window.va('event', { name: 'open_web_remote' });
+        _vaEvent('open_web_remote');
       // Mobile Bridge: Email Link to PC or Copy Link
       } else if (href.indexOf('mailto:') !== -1 && (href.indexOf('pcdeck') !== -1 || href.indexOf('download') !== -1)) {
-        window.va('event', { name: 'mobile_bridge_email' });
+        _vaEvent('mobile_bridge_email');
       } else if (text.indexOf('copy link') !== -1 || text.indexOf('copied') !== -1) {
-        window.va('event', { name: 'mobile_bridge_copy' });
+        _vaEvent('mobile_bridge_copy');
       // Guide Documentation Reading
       } else if (el.classList.contains('guide-card') || el.closest('.guide-card')) {
         var card = el.closest('.guide-card') || el;
         var guidePath = card.getAttribute('href') || '';
-        window.va('event', { name: 'guide_click', data: { path: guidePath } });
+        _vaEvent('guide_click', { path: guidePath });
       }
     }, true);
   }
