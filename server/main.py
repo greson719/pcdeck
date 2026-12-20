@@ -4459,11 +4459,15 @@ async def websocket_screen_endpoint(websocket: WebSocket):
     except Exception:
         pass
 
-    # Capture a fresh frame off the asyncio event loop so connect never stalls other HTTP/WS clients
+    # Capture a lightweight preview frame on cold connect for instant first paint without stalling other clients
     initial_jpeg, initial_frame_id = streamer.get_latest_frame()
+    initial_from_preview = False
     if not initial_jpeg:
         try:
-            initial_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, streamer.quality, streamer.scale)
+            preview_q = min(50, max(35, int(streamer.quality)))
+            preview_scale = min(0.68, float(streamer.scale))
+            initial_jpeg, _, _ = await asyncio.to_thread(streamer.grab_single_frame, preview_q, preview_scale)
+            initial_from_preview = bool(initial_jpeg)
         except Exception:
             initial_jpeg = b""
     if initial_jpeg:
@@ -4481,15 +4485,17 @@ async def websocket_screen_endpoint(websocket: WebSocket):
 
     # In-flight frame flow control to completely eliminate TCP bufferbloat while preserving responsive pipelining
     client_ready_event = asyncio.Event()
-    client_ready_event.set()
     client_has_acked_frame = False
     is_paused = False
     in_flight_count = 1 if initial_jpeg else 0
+    if not initial_jpeg:
+        client_ready_event.set()
     max_in_flight = 2 if streamer.fps_limit >= 30 else 1
     last_ack_time = time.time()
     last_sent_time = time.time() if initial_jpeg else 0.0
     last_direct_send_time = last_sent_time
-    last_sent_id = initial_frame_id if (initial_jpeg and initial_frame_id >= 0) else -1
+    # Leave last_sent_id at -1 for preview frames so the crisp full-quality frame follows immediately on ACK
+    last_sent_id = initial_frame_id if (initial_jpeg and not initial_from_preview and initial_frame_id >= 0) else -1
 
     cur_max_in_flight = max_in_flight
 
@@ -4532,7 +4538,7 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                 should_send = jpeg and (frame_id != last_sent_id or is_unacked_retry or is_keyframe)
 
                 if should_send:
-                    cur_max_in_flight = 2 if streamer.fps_limit >= 30 else 1
+                    cur_max_in_flight = (2 if streamer.fps_limit >= 30 else 1) if client_has_acked_frame else 1
 
                     # Credit window flow control: wait if in-flight count reached cur_max_in_flight
                     if in_flight_count >= cur_max_in_flight:
@@ -4652,11 +4658,15 @@ async def websocket_screen_endpoint(websocket: WebSocket):
                     was_paused = is_paused
                     is_paused = False
                     now_ts = time.time()
-                    in_flight_count = 0
-                    last_ack_time = now_ts
                     streamer.resume_consumer(client_key)
                     if wifi_latency_manager:
                         await asyncio.to_thread(wifi_latency_manager.acquire_streaming_mode, ws_client_id)
+                    if not was_paused and (now_ts - last_sent_time) < 0.35:
+                        # Fresh connect already has initial frame in flight; keep credit intact to prevent a duplicate startup burst
+                        print("[ScreenStreamer] Client focused screen tab -> Screen stream RESUMED", flush=True)
+                        continue
+                    in_flight_count = 0
+                    last_ack_time = now_ts
                     client_ready_event.set()
                     congested = bool(wifi_latency_manager and wifi_latency_manager.is_transport_congested(websocket, max_buffered_bytes=131072))
                     if was_paused or (not congested and (now_ts - last_direct_send_time) > 0.9):
