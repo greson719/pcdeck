@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Control Linux PC &amp; Steam Deck From Phone (No App) | PCDeck</title>
-<meta name="description" content="Turn any phone browser into a wireless trackpad &amp; keyboard for Ubuntu, Arch, Fedora, Raspberry Pi &amp; Steam Deck. Native Wayland support via 1-line setup.">
+<title>Control Linux &amp; Steam Deck From Phone (Wayland/X11, Free)</title>
+<meta name="description" content="Use any phone browser as a Wi-Fi trackpad, keyboard &amp; screen viewer for Ubuntu, Arch, Fedora, Raspberry Pi &amp; Steam Deck. Wayland + X11, 1-line setup.">
 <meta name="keywords" content="control linux pc from phone, control steam deck with phone, control linux pc from android, steam deck remote control, phone as mouse for linux, steam deck desktop mode phone trackpad, linux wireless trackpad, PCDeck linux">
 <link rel="canonical" href="https://getpcdeck.com/control-linux-pc-from-phone/">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
@@ -13,15 +13,15 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="PCDeck">
 <meta property="og:url" content="https://getpcdeck.com/control-linux-pc-from-phone/">
-<meta property="og:title" content="Control Linux PC &amp; Steam Deck From Phone (No App) | PCDeck">
-<meta property="og:description" content="Turn any phone browser into a wireless trackpad &amp; keyboard for Ubuntu, Arch, Fedora, Raspberry Pi &amp; Steam Deck. Native Wayland support via 1-line setup.">
+<meta property="og:title" content="Control Linux &amp; Steam Deck From Phone (Wayland/X11, Free)">
+<meta property="og:description" content="Use any phone browser as a Wi-Fi trackpad, keyboard &amp; screen viewer for Ubuntu, Arch, Fedora, Raspberry Pi &amp; Steam Deck. Wayland + X11, 1-line setup.">
 <meta property="og:image" content="https://getpcdeck.com/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Control Linux PC &amp; Steam Deck From Phone (No App) | PCDeck">
-<meta name="twitter:description" content="Turn any phone browser into a wireless trackpad &amp; keyboard for Ubuntu, Arch, Fedora, Raspberry Pi &amp; Steam Deck. Native Wayland support via 1-line setup.">
+<meta name="twitter:title" content="Control Linux &amp; Steam Deck From Phone (Wayland/X11, Free)">
+<meta name="twitter:description" content="Use any phone browser as a Wi-Fi trackpad, keyboard &amp; screen viewer for Ubuntu, Arch, Fedora, Raspberry Pi &amp; Steam Deck. Wayland + X11, 1-line setup.">
 <meta name="twitter:image" content="https://getpcdeck.com/og-image.png">
 
 <meta name="theme-color" content="#EEF0F3">
@@ -46,7 +46,7 @@
       "url": "https://getpcdeck.com/control-linux-pc-from-phone/",
       "inLanguage": "en",
       "datePublished": "2026-09-01",
-      "dateModified": "2026-11-15",
+      "dateModified": "2026-12-21",
       "author": {
         "@type": "Organization",
         "name": "PCDeck",
@@ -307,8 +307,8 @@
 <main id="main">
   <div class="shell lede-block">
     <h1>Control Linux PC &amp; Steam Deck from Phone (Browser Remote, No App)</h1>
-    <p class="sub">Turn your phone or tablet into a wireless trackpad, keyboard, and screen viewer for Linux or Steam Deck. <strong>Zero Mobile App Required – Runs via Web Browser</strong> over your local Wi-Fi.</p>
-    <p class="updated tag">Updated October 2026 · Steam Deck (Desktop Mode), Ubuntu, Debian, Arch, Fedora · Wayland &amp; X11 Compatible</p>
+    <p class="sub">Turn your phone or tablet into a wireless trackpad, keyboard, and screen viewer for Linux or Steam Deck straight from your mobile browser over local Wi-Fi.</p>
+    <p class="updated tag">Updated December 2026 · Steam Deck (Desktop Mode), Ubuntu, Debian, Arch, Fedora · Wayland &amp; X11 Compatible</p>
   </div>
 
   <div class="shell guide">
@@ -321,15 +321,15 @@
         </div>
         <div>
           <strong style="display: block; font-size: 16px; color: var(--ink); margin-bottom: 3px;">Looking to control Steam Deck Desktop Mode? Open this on your mobile device.</strong>
-          <span style="font-size: 13.5px; color: var(--graphite);">Switch to Desktop Mode, open Konsole, run the 1-line script, and scan the QR code from your phone browser. <strong>Zero Mobile App Required – Runs via Web Browser</strong>.</span>
+          <span style="font-size: 13.5px; color: var(--graphite);">Switch to Desktop Mode, open Konsole, run the 1-line script, and scan the QR code from your phone browser — no Steam Deck dock or mobile app needed.</span>
         </div>
       </div>
       <a href="#steam-deck-section" class="btn sm" style="white-space: nowrap;">Steam Deck Setup &darr;</a>
     </div>
 
     <div class="direct-answer">
-      <span class="tag">Direct Answer · Zero Mobile App Required</span>
-      <p><strong>Yes.</strong> You can control any Linux PC (Ubuntu, Debian, Arch, Fedora) or Valve Steam Deck (Desktop Mode) directly from your Android phone, iPhone, or tablet browser over local Wi-Fi. <strong>Zero Mobile App Required – Runs via Web Browser</strong> with no mobile app install. Compatible with both modern <strong>Wayland</strong> compositors and traditional <strong>X11</strong> display servers, PCDeck translates phone multi-touch gestures into native Linux pointer and keyboard events with low 3–8ms local Wi-Fi latency.</p>
+      <span class="tag">Direct Answer</span>
+      <p><strong>Yes.</strong> You can control any Linux PC (Ubuntu, Debian, Arch, Fedora) or Valve Steam Deck (Desktop Mode) directly from Safari or Chrome on Android, iPhone, or iPad over local Wi-Fi — no mobile app install required. Compatible with both <strong>Wayland</strong> compositors and <strong>X11</strong> display servers via Linux <code>uinput</code>, PCDeck maps touch gestures to native pointer and keyboard input with low local Wi-Fi latency.</p>
     </div>
 
     <div class="quick-card">
@@ -357,7 +357,7 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
           <span>Email command to PC</span>
         </a>
-        <button type="button" onclick="navigator.clipboard.writeText('curl -sSL https://getpcdeck.com/install.sh | bash'); this.innerHTML='&lt;span&gt;✔ Copied!&lt;/span&gt;'; setTimeout(()=>this.innerHTML='&lt;span&gt;Copy Command&lt;/span&gt;', 2500)" class="btn-bridge btn-bridge-ghost">
+        <button type="button" onclick="navigator.clipboard.writeText('curl -sSL https://getpcdeck.com/install.sh | bash'); this.innerHTML='&lt;span&gt;Copied!&lt;/span&gt;'; setTimeout(()=>this.innerHTML='&lt;span&gt;Copy Command&lt;/span&gt;', 2500)" class="btn-bridge btn-bridge-ghost">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           <span>Copy Command</span>
         </button>
