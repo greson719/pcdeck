@@ -52,51 +52,163 @@ Disallow: /*.sh$
 # AI answer engines and discovery assistants
 User-agent: PerplexityBot
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Perplexity-User
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: GPTBot
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: OAI-SearchBot
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: ChatGPT-User
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: ClaudeBot
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Claude-User
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Claude-SearchBot
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Google-Extended
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Applebot
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Applebot-Extended
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Meta-ExternalAgent
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Meta-ExternalFetcher
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: cohere-ai
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: CCBot
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 User-agent: Bytespider
 Allow: /
+Disallow: /website/
+Disallow: /*.exe$
+Disallow: /*.apk$
+Disallow: /*.zip$
+Disallow: /*.sh$
+Disallow: /admin/
+Disallow: /ignore-my-visit/
 
 # LLM Context & Agent Knowledge Base
 # Full AI-readable markdown documentation for LLMs, ChatGPT Search, Perplexity & Claude:
