@@ -614,7 +614,7 @@ h1 {
 
     <div class="modal-actions">
       <a rel="nofollow" href="/PCDeck.apk" download="PCDeck.apk" id="modal-btn-download" class="btn btn-primary btn-block">
-        Download APK (983 KB)
+        Download APK (927 KB)
       </a>
       <a href="/?tab=screen" id="modal-btn-web" class="alt-link">Or launch Web Remote in browser &rarr;</a>
     </div>
@@ -635,13 +635,13 @@ h1 {
 
   const tokenQuery = token ? ('&token=' + encodeURIComponent(token)) : '';
 
-  // Determine base host/port
+  // Determine base host/port (treat both custom domain getpcdeck.com and vercel.app as public marketing site)
   let baseRemoteOrigin = '';
-  const isVercel = window.location.hostname.includes('vercel.app');
+  const isPublicSite = /(^|\.)getpcdeck\.com$|\.vercel\.app$/i.test(window.location.hostname);
   if (ipParam) {
     const cleanIp = ipParam.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
     baseRemoteOrigin = 'http://' + cleanIp;
-  } else if (!isVercel) {
+  } else if (!isPublicSite) {
     baseRemoteOrigin = window.location.origin;
   }
 
@@ -662,7 +662,9 @@ h1 {
   modalBtnDownload.href = apkHref;
 
   btnLaunchWeb.addEventListener('click', function() {
-    this.textContent = 'Opening PC Screen...';
+    if (!isPublicSite || ipParam) {
+      this.textContent = 'Opening PC Screen...';
+    }
   });
 
   // Dynamic iOS (iPhone / iPad) Experience Optimization
@@ -758,21 +760,36 @@ h1 {
   }
 
 
-  if (isVercel && !ipParam) {
-    const handleVercelWebLaunch = function(e) {
+  if (isPublicSite && !ipParam) {
+    const banner = document.getElementById('local-ip-banner');
+    if (banner) {
+      banner.style.display = 'block';
+      banner.innerHTML = '<strong>Run PCDeck on your PC first</strong> to get a QR code or local IP (e.g. <code>192.168.1.5:8000</code>).<br><a href="/download/" style="color:#60a5fa;font-weight:700;text-decoration:underline;display:inline-block;margin-top:5px;">Download PCDeck for Windows / Linux (Free) &rarr;</a>';
+    }
+    const handlePublicWebLaunch = function(e) {
       e.preventDefault();
-      const userIp = prompt("Enter your PC's IP address (shown on your PCDeck screen, e.g. 192.168.x.x:8000). Do not search this on Google:", "");
+      const userIp = prompt("Enter the local IP shown in PCDeck on your PC (e.g. 192.168.1.5:8000). Don't have PCDeck running on your PC yet? Press Cancel and click Download above.", "");
       if (userIp && userIp.trim()) {
         const clean = userIp.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
         window.location.href = `http://${clean}/?tab=screen${tokenQuery}`;
       }
     };
-    if (btnLaunchWeb) btnLaunchWeb.addEventListener('click', handleVercelWebLaunch);
-    if (modalBtnWeb) modalBtnWeb.addEventListener('click', handleVercelWebLaunch);
+    if (btnLaunchWeb) {
+      btnLaunchWeb.href = '#enter-pc-ip';
+      btnLaunchWeb.addEventListener('click', handlePublicWebLaunch);
+    }
+    if (modalBtnWeb) {
+      modalBtnWeb.href = '#enter-pc-ip';
+      modalBtnWeb.addEventListener('click', handlePublicWebLaunch);
+    }
+    if (isIOS && modalBtnDownload) {
+      modalBtnDownload.href = '#enter-pc-ip';
+      modalBtnDownload.addEventListener('click', handlePublicWebLaunch);
+    }
   }
 
-  // Fetch ping to discover local LAN IP and active pairing token
-  if (!isVercel) {
+  // Fetch ping to discover local LAN IP and active pairing token (local PC server only)
+  if (!isPublicSite) {
     fetch('/api/ping')
       .then(res => res.json())
       .then(data => {

@@ -219,7 +219,7 @@
 
     // Automated Custom Event Tracking for Downloads, Mobile Bridge, and Guide Navigation
     document.addEventListener('click', function (e) {
-      if (isBlocked) return;
+      if (isBlocked || !e.isTrusted) return;
       var el = e.target.closest('a, button');
       if (!el || typeof window.va !== 'function') return;
       var href = (el.getAttribute('href') || '').toLowerCase();
