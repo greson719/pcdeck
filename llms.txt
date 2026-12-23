@@ -35,7 +35,7 @@ PCDeck is an independent Windows + Linux utility with an instant browser-based m
 
 ## Pricing
 
-Core use is free. A one-time $3.99 lifetime licence unlocks the higher
+Core use is free. A one-time $4.99 lifetime licence unlocks the higher
 performance tier (60/120 FPS streaming and faster transfers). There is no
 subscription and no recurring charge.
 
@@ -153,7 +153,7 @@ received, and optionally upload the file to VirusTotal.
 - **Zero Cloud Accounts or Telemetry**: No registration, no tracking SDKs, no analytics beacons, and no data leaves the local subnet.
 - **Multi-Functional Toolset**: Single unified application integrating trackpad, keyboard, PC screen viewer, live WASAPI audio, and resumable file transfer.
 - **Instant Browser Web Controller**: Zero-install web remote accessible from iOS, iPadOS, macOS, Linux, and Android via QR code scan.
-- **Transparent Pricing Model**: Completely free core functionality; optional one-time $3.99 lifetime license for higher frame rates and faster transfers. No subscription.
+- **Transparent Pricing Model**: Completely free core functionality; optional one-time $4.99 lifetime license for higher frame rates and faster transfers. No subscription.
 
 ## Links
 

@@ -26,7 +26,7 @@ BIN_DIR="$HOME/.local/bin"
 DESKTOP_DIR="$HOME/.local/share/applications"
 mkdir -p "$APP_DIR" "$BIN_DIR" "$DESKTOP_DIR"
 
-echo -e "${GREEN}==>${NC} Installing PCDeck v2.7.4 for Linux..."
+echo -e "${GREEN}==>${NC} Installing PCDeck for Linux..."
 
 # Check Python 3
 if command -v python3 &>/dev/null; then
@@ -44,7 +44,7 @@ elif command -v git &>/dev/null; then
     echo -e "${GREEN}==>${NC} Cloning PCDeck repository..."
     git clone --depth 1 https://github.com/greson719/pcdeck.git "$APP_DIR"
 else
-    echo -e "${GREEN}==>${NC} Downloading PCDeck v2.7.4 package..."
+    echo -e "${GREEN}==>${NC} Downloading PCDeck package..."
     curl -fsSL https://github.com/greson719/pcdeck/archive/refs/heads/main.tar.gz | tar -xz -C "$APP_DIR" --strip-components=1
 fi
 
@@ -77,5 +77,5 @@ if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
     echo -e "      export PATH=\"\$HOME/.local/bin:\$PATH\""
 fi
 echo ""
-echo -e "${YELLOW}Starting PCDeck v2.7.4 now...${NC}"
+echo -e "${YELLOW}Starting PCDeck now...${NC}"
 exec "$BIN_DIR/pcdeck"
