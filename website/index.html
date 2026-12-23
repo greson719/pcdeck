@@ -1436,8 +1436,12 @@ body{overflow-x:clip !important}
 h1{font-family:var(--display);font-size:clamp(31px,4.6vw,54px);font-weight:800;line-height:1.05;letter-spacing:-.035em;margin:0 auto 12px;color:var(--ink)}
 .hero-sub{font-size:clamp(15.5px,1.6vw,18px);color:var(--slate);max-width:610px;margin:0 auto 22px;line-height:1.5}
 .hero-ctas{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px}
-.store-cta{display:inline-flex;align-items:center;gap:13px;background:var(--cobalt);color:#fff;padding:15px 30px;border-radius:11px;font-weight:700;font-size:16.5px;border:1px solid #1637b3;box-shadow:0 10px 26px rgba(27,68,216,0.24);text-decoration:none;transition:transform .16s ease,background .16s ease,box-shadow .16s ease}
-.store-cta:hover{text-decoration:none;background:var(--cobalt-hi);transform:translateY(-1px);box-shadow:0 14px 30px rgba(27,68,216,0.28)}
+.store-cta{display:inline-flex;align-items:center;gap:15px;background:var(--cobalt);color:#fff;padding:16px 28px;border-radius:10px;font-weight:700;font-size:17px;border:1px solid #1637b3;box-shadow:0 8px 24px rgba(27,68,216,0.28);text-decoration:none;text-align:left;transition:transform .16s ease,background .16s ease,box-shadow .16s ease}
+.store-cta:hover{text-decoration:none;background:var(--cobalt-hi);transform:translateY(-1px);box-shadow:0 12px 28px rgba(27,68,216,0.32)}
+.store-cta-copy{display:flex;flex-direction:column;line-height:1.18}
+.store-cta-copy strong{font-size:17.5px;font-weight:700;letter-spacing:-.015em;color:#fff}
+.store-cta-copy small{font-family:var(--mono);font-size:11px;font-weight:500;opacity:.92;margin-top:4px;letter-spacing:.025em;color:#eef2ff}
+@media (max-width:480px){.store-cta{padding:14px 20px;gap:12px}.store-cta-copy strong{font-size:16px}.store-cta-copy small{font-size:10px}}
 .ghost-cta{display:inline-flex;align-items:center;gap:7px;background:var(--surface);color:var(--ink);border:1px solid var(--line);padding:14px 18px;border-radius:11px;font-weight:600;font-size:14.5px;cursor:pointer;text-decoration:none}
 .ghost-cta:hover{border-color:var(--ink);text-decoration:none}
 .cta-subtext{font-family:var(--mono);font-size:11px;color:var(--slate);margin-top:11px;font-weight:600;letter-spacing:.01em}
@@ -1927,12 +1931,15 @@ body.is-mobile .hero-dl-row{display:none}
 
       <div class="win-cta-group">
         <div class="hero-ctas">
-          <a class="store-cta" data-ev="cta_ms_store_click" href="https://get.microsoft.com/installer/download/9P4BK16LBGLS?cid=site_hero">
-            <svg width="23" height="23" viewBox="0 0 88 88" fill="none" aria-hidden="true"><rect width="42" height="42" fill="#f25022"/><rect x="46" width="42" height="42" fill="#7fba00"/><rect y="46" width="42" height="42" fill="#00a4ef"/><rect x="46" y="46" width="42" height="42" fill="#ffb900"/></svg>
-            <span>Get PCDeck</span>
+          <a class="store-cta" id="hero-msstore" data-ev="cta_ms_store_click" href="https://get.microsoft.com/installer/download/9P4BK16LBGLS?cid=site_hero">
+            <svg width="26" height="26" viewBox="0 0 88 88" fill="none" style="flex-shrink:0" aria-hidden="true"><rect width="42" height="42" fill="#f25022"/><rect x="46" width="42" height="42" fill="#7fba00"/><rect y="46" width="42" height="42" fill="#00a4ef"/><rect x="46" y="46" width="42" height="42" fill="#ffb900"/></svg>
+            <span class="store-cta-copy">
+              <strong>Get PCDeck for Windows</strong>
+              <small>Microsoft Store · 815 KB · Windows 10 &amp; 11</small>
+            </span>
           </a>
         </div>
-        <div class="cta-subtext">Microsoft Store · 815 KB · Free · No signup · No ads · 100% offline local Wi-Fi</div>
+        <div class="cta-subtext">Free · No signup · No ads · 100% offline local Wi-Fi</div>
         <div class="hero-dl-row">
           <span class="dl-opt-lbl">Optional:</span>
           <a class="dl-pill" data-ev="cta_direct_exe_click" href="/download/">Portable .exe <small>No Store</small></a>
